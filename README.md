@@ -64,12 +64,18 @@ From a checkout or an installed copy: `./start_webui.sh` (Linux/macOS) or
 sysimage build and opens the browser. `--remote` starts the remote mode (no
 browser on this machine, see the Web UI documentation).
 
+The server runs until you stop it: **Stop Web UI** in the page header, or
+`Ctrl+C` in the terminal it was started from. Closing the browser window
+does not stop it; the address opens the page again.
+
 From the REPL:
 
 ```julia
 using SparlectraApp
 server = start_sparlectra_webui(open_browser = true)
 ```
+
+`close(server)` stops a Web UI started from the REPL.
 
 ## Run API
 
