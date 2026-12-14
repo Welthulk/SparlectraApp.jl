@@ -168,6 +168,21 @@ function run_webui_fast_tests()
             # the checkout. The earlier versions are given here, the real
             # ones exist only in git.
             shipped = SparlectraApp._webui_shipped_hashes(app_root)
+            # 2.0.0: the hash list and the lookup know the same shipped
+            # files at their 2.0 places (core and SparlectraAdapters): every
+            # file of the shipped folders and every CGMES demo ZIP has its
+            # current hash in the list, and every listed name has a source
+            shipped_names = String[]
+            for sub in SparlectraApp._WEBUI_SHIPPED_SOURCE_DIRS
+                dir = SparlectraApp._webui_data_dir(app_root, sub)
+                isdir(dir) || continue
+                append!(shipped_names, [f for f in readdir(dir) if isfile(joinpath(dir, f)) && f != "README.md" && !endswith(f, ".license")])
+            end
+            demo_root = SparlectraApp._webui_data_dir(app_root, "cgmes_demo")
+            append!(shipped_names, [d * "_cgmes.zip" for d in readdir(demo_root) if isdir(joinpath(demo_root, d))])
+            unlisted = [n for n in shipped_names if !(haskey(shipped, n) && SparlectraApp._webui_shipped_source(app_root, n, "").sha256() in shipped[n])]
+            @test isempty(unlisted)
+            @test isempty([n for n in keys(shipped) if SparlectraApp._webui_shipped_source(app_root, n, "") === nothing])
             for f in ("sp_case14.scf.json", "sp_case14.measurements.csv", "sp_case14.config.yaml", "sp_case14_cgmes.zip")
                 @test SparlectraApp._webui_shipped_sha256(joinpath(cache, f)) in shipped[f]
             end

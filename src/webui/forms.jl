@@ -151,9 +151,16 @@ end
 # time.
 const _WEBUI_SHIPPED_HASHES_FILE = joinpath("data", "shipped_hashes.toml")
 
-# the directories a shipped file is copied from, in the order staging
-# searches them; data/webui holds the warmup workloads of the provisioning
-const _WEBUI_SHIPPED_SOURCE_DIRS = ["mpower", "scf", "qsts", "PGM", "powsybl", "webui"]
+# The one notion of a shipped case: the data folders (each resolved by
+# _webui_data_dir, core first, then SparlectraAdapters) a bare case name is
+# found in, in this order, and the CGMES demo deliveries of
+# SparlectraAdapters (data/cgmes_demo, packed as <case>_cgmes.zip). The case
+# lookup, staging, the shipped-copy refresh and the hash list of
+# tools/build_demo_cases.jl in Sparlectra use these folders.
+const _WEBUI_SHIPPED_CASE_DIRS = ["mpower", "scf", "qsts", "PGM", "powsybl"]
+# the directories a shipped file is copied from: the case folders and
+# data/webui with the warmup workloads of the provisioning
+const _WEBUI_SHIPPED_SOURCE_DIRS = vcat(_WEBUI_SHIPPED_CASE_DIRS, ["webui"])
 
 # A git checkout with core.autocrlf on Windows writes CRLF into the text
 # files that .gitattributes does not pin (.yaml, .m, .jl, .xiidm), and a copy
@@ -429,7 +436,7 @@ end
 # ZIPs are packed on staging and have no single source file.
 function _webui_bundled_case_source(application_root::AbstractString, name::AbstractString)::Union{Nothing,String}
   (isabspath(name) || occursin('/', name) || occursin('\\', name)) && return nothing
-  for source_dir in (_webui_data_dir(application_root, "mpower"), _webui_data_dir(application_root, "scf"), _webui_data_dir(application_root, "qsts"), _webui_data_dir(application_root, "PGM"), _webui_data_dir(application_root, "powsybl"))
+  for source_dir in (_webui_data_dir(application_root, sub) for sub in _WEBUI_SHIPPED_CASE_DIRS)
     bundled = joinpath(source_dir, String(name))
     isfile(bundled) && return bundled
   end
@@ -989,7 +996,7 @@ end
 # the folders of the shipped cases, in the order _webui_bundled_case_source
 # reads them, and the CGMES demo deliveries (read only)
 _webui_shipped_case_dirs(application_root::AbstractString)::Vector{String} =
-  [_webui_data_dir(application_root, sub) for sub in ("mpower", "scf", "qsts", "PGM", "powsybl", "cgmes_demo")]
+  [_webui_data_dir(application_root, sub) for sub in vcat(_WEBUI_SHIPPED_CASE_DIRS, ["cgmes_demo"])]
 
 """
     _webui_locate_case(casefile, case_directory; application_root) -> (path, searched)
