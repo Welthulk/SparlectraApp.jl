@@ -16,8 +16,8 @@
 # purpose: the line diagram page of the Web UI: the layout of a case (CGMES
 #          DL profile or the sparlectra.layout block of an SCF file) drawn as
 #          SVG by the registered layout renderer in its own window, with the
-#          values of a run on click; without a renderer the info box of the
-#          Line diagram buttons.
+#          set values and the results of a run on click; without a renderer
+#          the info box of the Line diagram buttons.
 
 # imported nets with a layout, by case path; the entry is renewed when the
 # file changes
@@ -61,62 +61,182 @@ _webui_csv_num(s::AbstractString) = (v = tryparse(Float64, replace(s, ',' => '.'
 
 _webui_fmt(x::Real, d::Int) = isnan(x) ? "-" : Printf.format(Printf.Format("%.$(d)f"), x)
 
-"""
-    _webui_diagram_values(net, output_dir) -> Dict{String,String}
+# a bus whose voltage a unit holds: PV or slack
+_webui_regulated_bus(nd::Node)::Bool = getNodeType(nd) in (Sparlectra.PV, Sparlectra.Slack)
 
-The text shown on click per drawn element (`"<kind>:<index>"`), from the
-result CSVs of a run: voltage in kV with two decimals and the angle for a
-bus, P and Q at both ends in MW and Mvar with three decimals (kW resolution)
-for a branch and the legs of a three-winding transformer, the generation or
-load of the bus for a unit, the state of a switch.
 """
-function _webui_diagram_values(net::Net, output_dir::AbstractString)::Dict{String,String}
-  vals = Dict{String,String}()
-  isempty(output_dir) && return vals
+    _webui_diagram_boxes(net, output_dir) -> Dict{String,Dict{String,Any}}
+
+The content of the value box per drawn element (`"<kind>:<index>"`): a
+`"title"` (kind and name) and `"rows"`, each row `[quantity, set value,
+result]`; a row of one cell is a section head (the legs of a three-winding
+transformer). The set values come from the net (the input data of the case),
+only those it holds; the results from the result CSVs of the run in
+`output_dir` (empty without a run): voltage in kV with two decimals, P and Q
+in MW and Mvar with three decimals (kW resolution).
+"""
+function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String,Dict{String,Any}}
   buses = Dict{Int,Dict{String,String}}()
-  for r in _webui_read_result_csv(joinpath(output_dir, "bus_voltages_complex.csv"))
-    b = tryparse(Int, get(r, "bus", ""))
-    b === nothing || (buses[b] = r)
-  end
   flows = Dict{Int,Dict{String,String}}()
-  for r in _webui_read_result_csv(joinpath(output_dir, "branch_flows.csv"))
-    b = tryparse(Int, get(r, "branch_index", ""))
-    b === nothing || (flows[b] = r)
+  if !isempty(output_dir)
+    for r in _webui_read_result_csv(joinpath(output_dir, "bus_voltages_complex.csv"))
+      b = tryparse(Int, get(r, "bus", ""))
+      b === nothing || (buses[b] = r)
+    end
+    for r in _webui_read_result_csv(joinpath(output_dir, "branch_flows.csv"))
+      b = tryparse(Int, get(r, "branch_index", ""))
+      b === nothing || (flows[b] = r)
+    end
   end
   num(r, k) = _webui_csv_num(get(r, k, ""))
-  bustext(b) = haskey(buses, b) ? string("U = ", _webui_fmt(num(buses[b], "v_kV"), 2), " kV (", _webui_fmt(num(buses[b], "vm_pu"), 4), " pu), angle ", _webui_fmt(num(buses[b], "va_deg"), 3), " deg") : "no result"
-  flowtext(k) = begin
-    r = get(flows, k, nothing)
-    r === nothing ? "no result" : string(get(r, "from_bus_name", ""), ": P = ", _webui_fmt(num(r, "p_from_MW"), 3), " MW, Q = ", _webui_fmt(num(r, "q_from_MVar"), 3), " Mvar; ", get(r, "to_bus_name", ""), ": P = ", _webui_fmt(num(r, "p_to_MW"), 3), " MW, Q = ", _webui_fmt(num(r, "q_to_MVar"), 3), " Mvar")
-  end
-  for b in keys(buses)
-    vals["node:$(b)"] = bustext(b)
-  end
-  for k in keys(flows)
-    vals["branch:$(k)"] = flowtext(k)
-  end
+  # a result cell; a column the CSV does not carry gives no row
+  res(r, k, d, u) = (r === nothing || !haskey(r, k)) ? "" : string(_webui_fmt(num(r, k), d), u)
+  g(x) = Printf.format(Printf.Format("%.6g"), x)
+  mw(x) = string(_webui_fmt(x, 3), " MW")
+  mvar(x) = string(_webui_fmt(x, 3), " Mvar")
+  busname(b) = net.nodeVec[Int(b)].comp.cName
+  boxes = Dict{String,Dict{String,Any}}()
   L = net.layout
-  L === nothing && return vals
+  L === nothing && return boxes
+
+  function bus_rows(b::Int)
+    nd = net.nodeVec[b]
+    r = get(buses, b, nothing)
+    rows = Vector{Vector{String}}()
+    push!(rows, ["nominal voltage", string(_webui_fmt(Float64(nd.comp.cVN), 2), " kV"), ""])
+    push!(rows, ["bus type", toString(getNodeType(nd)), ""])
+    # the set powers of the units at the bus, summed per side; nothing as
+    # long as no unit of that side sets the value
+    add(acc, v) = v === nothing ? acc : something(acc, 0.0) + v
+    vset = pl = ql = pg = qg = nothing
+    for ps in net.prosumpsVec
+      getPosumerBusIndex(ps) == b || continue
+      if isGenerator(ps) || isSlack(ps)
+        pg = add(pg, ps.pVal)
+        qg = add(qg, ps.qVal)
+        ps.vm_pu === nothing || (vset = ps.vm_pu)
+      else
+        pl = add(pl, ps.pVal)
+        ql = add(ql, ps.qVal)
+      end
+    end
+    # a voltage setpoint holds only at a regulated bus (PV or slack)
+    _webui_regulated_bus(nd) || (vset = nothing)
+    opt(f, x) = x === nothing ? "" : f(x)
+    push!(rows, ["U", "", res(r, "v_kV", 2, " kV")])
+    push!(rows, ["U pu", opt(v -> _webui_fmt(v, 4), vset), res(r, "vm_pu", 4, "")])
+    push!(rows, ["angle", "", res(r, "va_deg", 3, " deg")])
+    push!(rows, ["P generation", opt(mw, pg), res(r, "p_gen_MW", 3, " MW")])
+    push!(rows, ["Q generation", opt(mvar, qg), res(r, "q_gen_MVar", 3, " Mvar")])
+    push!(rows, ["P load", opt(mw, pl), res(r, "p_load_MW", 3, " MW")])
+    push!(rows, ["Q load", opt(mvar, ql), res(r, "q_load_MVar", 3, " Mvar")])
+    for sh in net.shuntVec
+      sh.busIdx == b || continue
+      push!(rows, [string("shunt ", sh.comp.cName), string("G = ", g(sh.G_shunt), " pu, B = ", g(sh.B_shunt), " pu"), ""])
+    end
+    return rows
+  end
+
+  function branch_rows(k::Int; prefix::AbstractString = "")
+    br = net.branchVec[k]
+    r = get(flows, k, nothing)
+    p = prefix
+    rows = Vector{Vector{String}}()
+    push!(rows, [p * "from bus", busname(br.fromBus), ""])
+    push!(rows, [p * "to bus", busname(br.toBus), ""])
+    push!(rows, [p * "r", string(g(br.r_pu), " pu"), ""])
+    push!(rows, [p * "x", string(g(br.x_pu), " pu"), ""])
+    push!(rows, [p * "b", string(g(br.b_pu), " pu"), ""])
+    (br.sn_MVA === nothing || !isfinite(br.sn_MVA) || br.sn_MVA <= 0.0) || push!(rows, [p * "rating", string(_webui_fmt(br.sn_MVA, 1), " MVA"), ""])
+    if br.ratio != 0.0 || br.comp.cTyp === Sparlectra.Trafo
+      t = calcBranchRatio(br)
+      push!(rows, [p * "ratio", _webui_fmt(abs(t), 4), ""])
+      push!(rows, [p * "phase shift", string(_webui_fmt(rad2deg(angle(t)), 2), " deg"), ""])
+      w = br.tap_winding
+      if w !== nothing
+        w.taps === nothing || push!(rows, [p * "tap position", string(w.taps.step, " (", w.taps.lowStep, " .. ", w.taps.highStep, ")"), ""])
+        w.phase_taps === nothing || push!(rows, [p * "phase tap position", string(w.phase_taps.step, " (", w.phase_taps.lowStep, " .. ", w.phase_taps.highStep, ")"), ""])
+      end
+    end
+    st = Sparlectra.branch_terminal_state(br)
+    push!(rows, [p * "status", st === :closed ? "in service" : st === :open ? "out of service" : st === :open_from ? "open at the from end" : "open at the to end", ""])
+    if r !== nothing
+      fname = get(r, "from_bus_name", busname(br.fromBus))
+      tname = get(r, "to_bus_name", busname(br.toBus))
+      push!(rows, [string(p, "P at ", fname), "", res(r, "p_from_MW", 3, " MW")])
+      push!(rows, [string(p, "Q at ", fname), "", res(r, "q_from_MVar", 3, " Mvar")])
+      push!(rows, [string(p, "P at ", tname), "", res(r, "p_to_MW", 3, " MW")])
+      push!(rows, [string(p, "Q at ", tname), "", res(r, "q_to_MVar", 3, " Mvar")])
+      haskey(r, "p_loss_MW") && push!(rows, [p * "P losses", "", res(r, "p_loss_MW", 3, " MW")])
+      # the loading from the larger end and the rating the run wrote
+      rated = num(r, "rated_MVA")
+      if !isnan(rated) && rated > 0.0
+        s = max(hypot(num(r, "p_from_MW"), num(r, "q_from_MVar")), hypot(num(r, "p_to_MW"), num(r, "q_to_MVar")))
+        push!(rows, [p * "loading", "", string(_webui_fmt(100.0 * s / rated, 1), " %")])
+      end
+    end
+    return rows
+  end
+
   for d in L.diagrams, it in d.items
     it.index == 0 && continue
     key = string(it.kind, ":", it.index)
-    haskey(vals, key) && continue
-    if it.kind === :transformer3w
-      vals[key] = join((flowtext(l) for l in it.legs), " | ")
+    haskey(boxes, key) && continue
+    name = layout_item_info(net, it).name
+    if it.kind === :node
+      boxes[key] = Dict{String,Any}("title" => "Bus $(name)", "rows" => bus_rows(it.index))
+    elseif it.kind === :branch
+      br = net.branchVec[it.index]
+      boxes[key] = Dict{String,Any}("title" => string(br.ratio != 0.0 || br.comp.cTyp === Sparlectra.Trafo ? "Transformer " : "Line ", name), "rows" => branch_rows(it.index))
+    elseif it.kind === :transformer3w
+      rows = Vector{Vector{String}}()
+      for (n, l) in enumerate(it.legs)
+        push!(rows, [string("leg ", n, ": ", net.branchVec[l].comp.cName)])
+        append!(rows, branch_rows(l))
+      end
+      boxes[key] = Dict{String,Any}("title" => "Three-winding transformer $(name)", "rows" => rows)
     elseif it.kind === :unit
       ps = net.prosumpsVec[it.index]
       b = getPosumerBusIndex(ps)
+      gen = isGenerator(ps) || isSlack(ps)
+      u = layout_item_info(net, it).unit
+      kind = u === :external ? "external network" : u === :generator ? "generator" : "load"
+      isSlack(ps) && (kind *= " (slack)")
+      rows = Vector{Vector{String}}()
+      push!(rows, ["bus", busname(b), ""])
+      push!(rows, ["kind", kind, ""])
       r = get(buses, b, nothing)
-      vals[key] = r === nothing ? "no result" : (isGenerator(ps) || isSlack(ps)) ?
-                  string("generation at the bus: P = ", _webui_fmt(num(r, "p_gen_MW"), 3), " MW, Q = ", _webui_fmt(num(r, "q_gen_MVar"), 3), " Mvar") :
-                  string("load at the bus: P = ", _webui_fmt(num(r, "p_load_MW"), 3), " MW, Q = ", _webui_fmt(num(r, "q_load_MVar"), 3), " Mvar")
+      ps.pVal === nothing || push!(rows, ["P", mw(ps.pVal), ""])
+      ps.qVal === nothing || push!(rows, ["Q", mvar(ps.qVal), ""])
+      if gen
+        (ps.vm_pu === nothing || !_webui_regulated_bus(net.nodeVec[b])) || push!(rows, ["voltage setpoint", string(_webui_fmt(ps.vm_pu, 4), " pu"), ""])
+        ps.minQ === nothing || push!(rows, ["Q min", mvar(ps.minQ), ""])
+        ps.maxQ === nothing || push!(rows, ["Q max", mvar(ps.maxQ), ""])
+      end
+      if r !== nothing
+        # the run writes per bus, not per unit: the sum at the bus
+        push!(rows, [gen ? "P generation at the bus" : "P load at the bus", "", res(r, gen ? "p_gen_MW" : "p_load_MW", 3, " MW")])
+        push!(rows, [gen ? "Q generation at the bus" : "Q load at the bus", "", res(r, gen ? "q_gen_MVar" : "q_load_MVar", 3, " Mvar")])
+      end
+      boxes[key] = Dict{String,Any}("title" => string(uppercasefirst(kind), " ", name), "rows" => rows)
     elseif it.kind === :switch
-      vals[key] = net.linkVec[it.index].status == 1 ? "closed" : "open"
+      ln = net.linkVec[it.index]
+      rows = [["from bus", busname(ln.fromBus), ""], ["to bus", busname(ln.toBus), ""], ["state", ln.status == 1 ? "closed" : "open", ""]]
+      boxes[key] = Dict{String,Any}("title" => "Switch $(name)", "rows" => rows)
     elseif it.kind === :shunt
-      vals[key] = bustext(net.shuntVec[it.index].busIdx)
+      sh = net.shuntVec[it.index]
+      r = get(buses, sh.busIdx, nothing)
+      rows = [["bus", busname(sh.busIdx), ""], ["G", string(g(sh.G_shunt), " pu"), ""], ["B", string(g(sh.B_shunt), " pu (", _webui_fmt(sh.B_shunt * net.baseMVA, 3), " Mvar at 1 pu)"), ""],
+              ["status", sh.status == 1 ? "in service" : "out of service", ""]]
+      r === nothing || push!(rows, ["U at the bus", "", res(r, "v_kV", 2, " kV")])
+      boxes[key] = Dict{String,Any}("title" => "Shunt $(name)", "rows" => rows)
     end
   end
-  return vals
+  # rows without set value and result (a column the CSV lacks) are dropped
+  for b in values(boxes)
+    filter!(x -> length(x) == 1 || !(isempty(x[2]) && isempty(x[3])), b["rows"])
+  end
+  return boxes
 end
 
 # The note of the Line diagram buttons while no layout renderer is
@@ -224,22 +344,25 @@ function _webui_line_diagram_button(href::AbstractString; class::AbstractString 
   return string("<button type=\"button\" class=\"", class, "\"", t, " onclick=\"document.getElementById('line-diagram-info').showModal()\">Line diagram</button>", _webui_line_diagram_info_html())
 end
 
-# a minimal JSON object of strings for the page script
-function _webui_json_strings(d::AbstractDict)::String
-  esc(s) = replace(String(s), "\\" => "\\\\", "\"" => "\\\"", "<" => "\\u003c", "\n" => " ")
-  return string("{", join((string("\"", esc(k), "\":\"", esc(v), "\"") for (k, v) in d), ","), "}")
-end
+# a minimal JSON writer for the page script: strings, vectors and
+# dictionaries; "<" is escaped so no text can close the script element
+_webui_json(s::AbstractString)::String = string("\"", replace(String(s), "\\" => "\\\\", "\"" => "\\\"", "<" => "\\u003c", "\n" => " ", "\r" => " ", "\t" => " "), "\"")
+_webui_json(v::AbstractVector)::String = string("[", join((_webui_json(x) for x in v), ","), "]")
+_webui_json(d::AbstractDict)::String = string("{", join((string(_webui_json(string(k)), ":", _webui_json(v)) for (k, v) in d), ","), "}")
 
 """
-    render_line_diagram_page(net; title, diagram, values, base_query, renderer) -> String
+    render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer) -> String
 
 The page of the line diagram: a chooser when the layout has more than one
 diagram, the SVG of diagram `diagram` drawn by `renderer` (the renderer
-registered with `register_layout_renderer!`), and a value box that shows the
-name of a clicked element and, after a run, its value from `values`.
+registered with `register_layout_renderer!`), and a value box per clicked
+element with the content of `boxes` (see `_webui_diagram_boxes`): the set
+values and, with `has_run`, a result column. At most four boxes are open
+side by side; a fifth click closes the oldest, a click on an element already
+shown marks its box. All box contents are in the page, nothing is fetched.
 Throws `ArgumentError` when no renderer is registered.
 """
-function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, values::AbstractDict = Dict{String,String}(), base_query::AbstractString = "", renderer = layout_renderer())::String
+function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, boxes::AbstractDict = Dict{String,Dict{String,Any}}(), has_run::Bool = false, base_query::AbstractString = "", renderer = layout_renderer())::String
   renderer === nothing && throw(ArgumentError("render_line_diagram_page: no layout renderer is registered"))
   L = net.layout
   esc = _webui_escape
@@ -251,31 +374,99 @@ function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int 
   # the renderer package is loaded after the Web UI code was compiled, so
   # its method is newer than the world of this handler
   svg = Base.invokelatest(renderer, net; diagram = diagram, width = 1600)
-  note = isempty(values) ? "Click an element for its name. Values appear after a run (Line diagram button on the run result page)." : "Click an element for its values."
+  note = has_run ? "Click an element for its set values and the results of the run." : "Click an element for its set values. Results appear after a run (Line diagram button on the run result page)."
   return string("""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Line diagram: """, esc(title), """</title>
 <style>
 body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; font-size: 14px; }
 .ld-head { position: sticky; top: 0; display: flex; gap: 16px; align-items: center; padding: 6px 12px; background: #161b22; border-bottom: 1px solid #30363d; z-index: 2; }
-.ld-box { min-height: 1.2em; font-family: monospace; }
+.ld-note { color: #8b949e; }
 .ld-sel { stroke: #ffd33d !important; }
 .ld-chooser { margin: 0; }
 #ld-svg svg { width: 100%; height: auto; display: block; }
+#ld-boxes { position: fixed; top: 44px; right: 10px; display: flex; flex-direction: row-reverse; flex-wrap: wrap; align-items: flex-start; gap: 8px; max-width: calc(100vw - 20px); pointer-events: none; z-index: 3; }
+.ld-vbox { background: #161b22; color: #e6edf3; border: 1px solid #30363d; padding: 8px 10px; font: 12px monospace; min-width: 260px; pointer-events: auto; transition: border-color 0.2s; }
+.ld-vbox.ld-hit { border-color: #ffd33d; }
+.ld-vbox a { color: #58a6ff; float: right; margin-left: 12px; }
+.ld-vbox table { margin-top: 6px; border-collapse: collapse; }
+.ld-vbox th, .ld-vbox td { padding: 1px 8px 1px 0; text-align: left; vertical-align: top; }
+.ld-vbox th { color: #8b949e; font-weight: normal; }
+.ld-vbox td.ld-sec { padding-top: 6px; color: #8b949e; }
 </style></head><body>
-<div class="ld-head"><strong>""", esc(title), "</strong> ", chooser, """<span class="ld-box" id="ld-box">""", esc(note), """</span></div>
+<div class="ld-head"><strong>""", esc(title), "</strong> ", chooser, """<span class="ld-note">""", esc(note), """</span></div>
 <div id="ld-svg">""", svg, """</div>
+<div id="ld-boxes"></div>
 <script>
-const V = """, _webui_json_strings(values), """;
-let sel = null;
+const B = """, _webui_json(boxes), """;
+const RUN = """, has_run ? "true" : "false", """;
+// a click opens a box next to the boxes already open: at most four, a fifth
+// closes the oldest; a second click on an element already shown marks its box
+const MAX_BOXES = 4;
+const shown = [];
+const row = document.getElementById('ld-boxes');
+function mark(el, on) {
+  [el].concat(Array.from(el.querySelectorAll('*'))).forEach(function (c) { c.classList.toggle('ld-sel', on); });
+}
+function cell(tag, text, cls) {
+  const c = document.createElement(tag);
+  c.textContent = text;
+  if (cls) { c.className = cls; }
+  return c;
+}
+function closeBox(b) {
+  const i = shown.indexOf(b);
+  if (i < 0) { return; }
+  shown.splice(i, 1);
+  b.div.remove();
+  mark(b.el, false);
+}
+function openBox(key, el) {
+  const known = shown.find(function (b) { return b.key === key; });
+  if (known) {
+    known.div.classList.add('ld-hit');
+    setTimeout(function () { known.div.classList.remove('ld-hit'); }, 600);
+    return;
+  }
+  if (shown.length >= MAX_BOXES) { closeBox(shown[0]); }
+  const t = el.querySelector('title');
+  const box = B[key] || {title: t ? t.textContent : key, rows: []};
+  const div = document.createElement('div');
+  div.className = 'ld-vbox';
+  const close = cell('a', 'close');
+  close.href = '#';
+  div.appendChild(close);
+  div.appendChild(cell('b', box.title));
+  if (box.rows.length) {
+    const tab = document.createElement('table');
+    const head = document.createElement('tr');
+    head.appendChild(cell('th', ''));
+    head.appendChild(cell('th', 'set'));
+    if (RUN) { head.appendChild(cell('th', 'result')); }
+    tab.appendChild(head);
+    box.rows.forEach(function (r) {
+      const tr = document.createElement('tr');
+      if (r.length === 1) {
+        const c = cell('td', r[0], 'ld-sec');
+        c.colSpan = RUN ? 3 : 2;
+        tr.appendChild(c);
+      } else {
+        tr.appendChild(cell('td', r[0]));
+        tr.appendChild(cell('td', r[1]));
+        if (RUN) { tr.appendChild(cell('td', r[2])); }
+      }
+      tab.appendChild(tr);
+    });
+    div.appendChild(tab);
+  }
+  row.appendChild(div);
+  const b = {key: key, el: el, div: div};
+  close.addEventListener('click', function (ev) { ev.preventDefault(); closeBox(b); });
+  shown.push(b);
+  mark(el, true);
+}
 document.getElementById('ld-svg').addEventListener('click', function (ev) {
   const el = ev.target.closest('[data-kind]');
   if (!el) { return; }
-  if (sel) { sel.querySelectorAll('*').forEach(function (c) { c.classList.remove('ld-sel'); }); sel.classList.remove('ld-sel'); }
-  sel = el;
-  el.classList.add('ld-sel');
-  el.querySelectorAll('*').forEach(function (c) { c.classList.add('ld-sel'); });
-  const t = el.querySelector('title');
-  const key = el.getAttribute('data-kind') + ':' + el.getAttribute('data-index');
-  document.getElementById('ld-box').textContent = (t ? t.textContent : key) + (V[key] ? ': ' + V[key] : '');
+  openBox(el.getAttribute('data-kind') + ':' + el.getAttribute('data-index'), el);
 });
 </script></body></html>""")
 end
@@ -316,6 +507,6 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
   net.layout === nothing && return message("The case $(basename(case_path)) has no diagram layout. A CGMES delivery with a DL profile or an SCF file with a sparlectra.layout block has one; an SCF file written by another program has none.")
   diagram = something(tryparse(Int, String(get(query, "diagram", "1"))), 1)
   1 <= diagram <= length(net.layout.diagrams) || (diagram = 1)
-  values = _webui_diagram_values(net, output_dir)
-  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, values, base_query, renderer))
+  boxes = _webui_diagram_boxes(net, output_dir)
+  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer))
 end

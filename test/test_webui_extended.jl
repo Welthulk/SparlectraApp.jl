@@ -3326,9 +3326,9 @@ function _webui_short_circuit_status_tests()
   # run) shows what the stub drew; without a renderer the button opens the
   # info box (the drawing is not part of the open-source package) and both
   # addresses answer with the same box. With the result CSVs of a run
-  # (semicolon and decimal comma as a German locale writes them) the click
-  # texts carry kV with two and MW with three decimals; a case without a
-  # layout gets a page that says so.
+  # (semicolon and decimal comma as a German locale writes them) the value
+  # boxes add a result column, kV with two and MW with three decimals, to the
+  # set values of the net; a case without a layout gets a page that says so.
   @testset "line diagram page" begin (function ()
     calls = Any[]
     stub(net; diagram, width) = begin
@@ -3368,6 +3368,9 @@ function _webui_short_circuit_status_tests()
         @test calls == [(1, 1600)]
         st, body = get_body(run_route)
         @test st == 200 && count("data-kind=", body) == 3
+        # the run page has the box script and no result column (the job has
+        # no output folder)
+        @test occursin("const B = {", body) && occursin("const MAX_BOXES = 4;", body) && occursin("const RUN = false;", body)
         @test length(calls) == 2
         case_page = "/powerflow/case?casefile=$(SparlectraApp._webui_urlencode(f))"
         st, casepage = get_body(case_page)
@@ -3429,9 +3432,35 @@ function _webui_short_circuit_status_tests()
         run = mkpath(joinpath(dir, "run"))
         write(joinpath(run, "bus_voltages_complex.csv"), "bus;bus_name;vm_pu;va_deg;v_kV\n$(b1);A;1,02;-0,6519;112,2\n")
         write(joinpath(run, "branch_flows.csv"), "branch;branch_index;from_bus_name;to_bus_name;p_from_MW;q_from_MVar;p_to_MW;q_to_MVar\nL;$(k);A;B;4,35176;3,5;-4,3212;-3,4778\n")
-        v = SparlectraApp._webui_diagram_values(net, run)
-        @test v["node:$(b1)"] == "U = 112.20 kV (1.0200 pu), angle -0.652 deg"
-        @test v["branch:$(k)"] == "A: P = 4.352 MW, Q = 3.500 Mvar; B: P = -4.321 MW, Q = -3.478 Mvar"
+        # without a run: the set values of the net, no result
+        row(box, q) = (i = findfirst(x -> x[1] == q, box["rows"]); i === nothing ? nothing : box["rows"][i])
+        nb = net.nodeVec[b1].comp.cName
+        set = SparlectraApp._webui_diagram_boxes(net, "")
+        @test sort(collect(keys(set))) == sort(["node:$(b1)", "node:$(items[2].index)", "branch:$(k)"])
+        bus = set["node:$(b1)"]
+        @test bus["title"] == "Bus $(nb)"
+        @test row(bus, "nominal voltage") == ["nominal voltage", "110.00 kV", ""]
+        @test row(bus, "bus type")[2] in ("PQ", "PV", "SLACK")
+        @test row(bus, "U") === nothing
+        br = set["branch:$(k)"]
+        @test br["title"] == "Line $(net.branchVec[k].comp.cName)"
+        @test row(br, "from bus")[2] == net.nodeVec[net.branchVec[k].fromBus].comp.cName
+        @test row(br, "x")[2] == string(Printf.format(Printf.Format("%.6g"), net.branchVec[k].x_pu), " pu")
+        @test row(br, "status")[2] == "in service"
+        @test all(x -> isempty(x[3]), br["rows"])
+        # with a run: the result column, kV with two and MW with three decimals
+        boxes = SparlectraApp._webui_diagram_boxes(net, run)
+        @test row(boxes["node:$(b1)"], "U") == ["U", "", "112.20 kV"]
+        @test row(boxes["node:$(b1)"], "U pu")[3] == "1.0200"
+        @test row(boxes["node:$(b1)"], "angle")[3] == "-0.652 deg"
+        @test row(boxes["node:$(b1)"], "nominal voltage")[2] == "110.00 kV"
+        @test row(boxes["branch:$(k)"], "P at A") == ["P at A", "", "4.352 MW"]
+        @test row(boxes["branch:$(k)"], "Q at B") == ["Q at B", "", "-3.478 Mvar"]
+        @test row(boxes["branch:$(k)"], "r")[2] == row(br, "r")[2]
+        # the page carries the boxes; a "<" in a name cannot end the script
+        page = SparlectraApp.render_line_diagram_page(net; title = "x", boxes, has_run = true)
+        @test occursin("const RUN = true;", page) && occursin("\"Bus $(nb)\"", page)
+        @test SparlectraApp._webui_json(Dict("a" => ["</script>"])) == "{\"a\":[\"\\u003c/script>\"]}"
       end
     finally
       # the slot is process-wide; the next testset finds it as before, and
