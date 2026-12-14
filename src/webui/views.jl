@@ -341,7 +341,10 @@ function _format_elapsed_duration(seconds)::String
   seconds === nothing && return "-"
   elapsed = try
     Float64(seconds)
-  catch
+  catch err
+    # a value read back from JSON as text (no Float64 method for a string)
+    # or a number Float64 cannot hold; the text is parsed below
+    _webui_unexpected_failure(err, (MethodError, InexactError), "formatting the elapsed time $(repr(seconds))")
     tryparse(Float64, string(seconds))
   end
   (elapsed === nothing || !isfinite(elapsed)) && return "-"
@@ -363,7 +366,9 @@ function _webui_elapsed_seconds(result::AbstractDict, active::Bool)
   else
     try
       Dates.DateTime(replace(string(started_at), r"Z$" => ""))
-    catch
+    catch err
+      # a start time that is no ISO date and time shows no elapsed time
+      _webui_unexpected_failure(err, (ArgumentError,), "reading the start time $(repr(started_at))")
       return nothing
     end
   end
@@ -430,7 +435,9 @@ function _webui_layout(title::AbstractString, content::AbstractString; show_back
   # time) or a plain native session; detection never throws
   flavor = try
     webui_runtime_flavor()
-  catch
+  catch err
+    # the image or its meta file cannot be read: shown as a native session
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "detecting how the session was started")
     (kind = :native, built = nothing)
   end
   flavor_label = flavor.kind === :app ? "standalone app" : flavor.kind === :sysimage ? "sysimage" : "native session"
@@ -443,7 +450,9 @@ function _webui_layout(title::AbstractString, content::AbstractString; show_back
   if flavor.kind === :native
     hint_on = try
       active_sparlectra_config().output.startup_latency_hint
-    catch
+    catch err
+      # no configuration loaded yet in this session: the hint is shown
+      _webui_unexpected_failure(err, (UndefRefError,), "reading output.startup_latency_hint")
       true
     end
     hint_on && (latency_banner = "<div class=\"latency-banner\" id=\"latency-banner\"><span>First run in a fresh Julia process includes compilation and is slow; later runs are fast. Keep the process running, or start it again and let it build the sysimage.</span><button type=\"button\" onclick=\"try{localStorage.setItem('sparlectra-latency-dismissed','1')}catch(e){};document.getElementById('latency-banner').remove()\">Dismiss</button></div><script>try{localStorage.getItem('sparlectra-latency-dismissed')==='1'&&document.getElementById('latency-banner').remove()}catch(e){}</script>")
@@ -519,7 +528,9 @@ function _webui_powerflow_info_menu(; output_root::AbstractString, config_file::
   commit_text = commit_sha === nothing || isempty(strip(String(commit_sha))) ? "unknown" : String(commit_sha)
   flavor = try
     webui_runtime_flavor()
-  catch
+  catch err
+    # the image or its meta file cannot be read: shown as a native session
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "detecting how the session was started")
     (kind = :native, built = nothing)
   end
   flavor_text = if flavor.kind === :native
@@ -938,7 +949,9 @@ function _webui_recent_error_entries(operation_log::AbstractString; limit::Integ
     isempty(strip(line)) && continue
     event = try
       _parse_service_json(line)
-    catch
+    catch err
+      # a line cut off by an interrupted write is skipped
+      _webui_unexpected_failure(err, _SERVICE_JSON_FAILURES, "parsing an operation log line for the last errors")
       nothing
     end
     event isa AbstractDict || continue
@@ -1114,7 +1127,10 @@ function _webui_case_context(;
   else
     sc_resolved = try
       _resolve_powerflow_casefile(effective_case_value, effective_case_directory)
-    catch
+    catch err
+      # a case that cannot be resolved (not found, unsupported, a download
+      # that failed) leaves the button on; the run reports the reason
+      _webui_unexpected_failure(err, (_WEBUI_READ_FAILURES..., Downloads.RequestError), "resolving $(effective_case_value) for the short-circuit button")
       nothing
     end
     sc_resolved === nothing ? true : _webui_case_has_short_circuit_data(sc_resolved)
@@ -5986,7 +6002,9 @@ function render_webui_sysimage_page(; output_root::AbstractString, message::Abst
   end
   flavor = try
     webui_runtime_flavor()
-  catch
+  catch err
+    # the image or its meta file cannot be read: shown as a native session
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "detecting how the session was started")
     (kind = :native, built = nothing)
   end
   flavor_text = flavor.kind === :native ? "native session (no sysimage)" :

@@ -205,6 +205,25 @@ end
 # meanwhile, full disk)
 const _WEBUI_FILE_FAILURES = (Base.IOError, SystemError)
 
+# a file that cannot be read or does not parse or validate: the readers of
+# the library raise ArgumentError (validation, SCF JSON, ZIP), ErrorException
+# (`error`, the YAML subset reader, the CGMES container), EOFError (a file cut
+# off) or StringIndexError (a binary file read as text), besides the file
+# failures
+const _WEBUI_READ_FAILURES = (ArgumentError, ErrorException, EOFError, StringIndexError, _WEBUI_FILE_FAILURES...)
+
+# a CGMES delivery that cannot be read: the read failures plus the XML parser
+const _WEBUI_CGMES_READ_FAILURES = (_WEBUI_READ_FAILURES..., CGMESImporter.EzXML.XMLError)
+
+# a line the dependency-free JSON parser of the service rejects: `error`
+# (ErrorException), a number token (ArgumentError, OverflowError), or an index
+# past the end of a cut-off line (BoundsError, StringIndexError)
+const _SERVICE_JSON_FAILURES = (ErrorException, ArgumentError, OverflowError, BoundsError, StringIndexError)
+
+# a case path the Web UI cannot resolve: an unsafe or empty name
+# (ArgumentError) or a case folder that cannot be listed or staged into
+const _WEBUI_CASE_PATH_FAILURES = (ArgumentError, _WEBUI_FILE_FAILURES...)
+
 include("sysimage.jl")
 include("options.jl")
 include("forms.jl")
@@ -570,21 +589,27 @@ function _webui_port_holds_sparlectra(host_string::AbstractString, port::Integer
   address = host_string == "localhost" ? "127.0.0.1" : String(host_string)
   sock = try
     Sockets.connect(address, UInt16(port))
-  catch
+  catch err
+    # nobody listens (connection refused) or the host name does not resolve
+    _webui_unexpected_failure(err, (Base.IOError, Sockets.DNSError), "connecting the port probe to $(address):$(port)")
     return false
   end
   try
     write(sock, "GET /powerflow HTTP/1.1\r\nHost: $(address):$(port)\r\nConnection: close\r\n\r\n")
     reader = @async try
       read(sock)
-    catch
+    catch err
+      # the peer reset the connection, or the probe closed it at the timeout
+      _webui_unexpected_failure(err, (Base.IOError,), "reading the port probe answer")
       UInt8[]
     end
     if timedwait(() -> istaskdone(reader), Float64(timeout_seconds)) === :ok
       return occursin("Sparlectra", String(fetch(reader)))
     end
     return false
-  catch
+  catch err
+    # the peer closed the connection before the request went out
+    _webui_unexpected_failure(err, (Base.IOError,), "sending the port probe request")
     return false
   finally
     try
@@ -788,8 +813,10 @@ function _webui_follow_template_defaults!(configuration::AbstractString)::Vector
   changed = NamedTuple{(:key, :old, :new),Tuple{String,Any,Any}}[]
   user = try
     load_yaml_dict(configuration)
-  catch
-    return changed   # an unreadable file is the configuration check's business, not this one
+  catch err
+    # an unreadable or malformed file is the configuration check's business, not this one
+    _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading $(configuration) for the template follow-up")
+    return changed
   end
   user_keys = _webui_user_keys(configuration)
   current = load_yaml_dict(DEFAULT_SPARLECTRA_CONFIG_PATH)
@@ -798,7 +825,10 @@ function _webui_follow_template_defaults!(configuration::AbstractString)::Vector
   if isfile(template_copy)
     old_flat = try
       _flatten_config_values!(Dict{String,Any}(), load_yaml_dict(template_copy), "")
-    catch
+    catch err
+      # an unreadable or malformed template copy: no old defaults to compare,
+      # so no key follows the template this time
+      _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading the template copy $(template_copy)")
       Dict{String,Any}()
     end
     for (key, new_value) in new_flat
@@ -1024,8 +1054,11 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   try
     configured_days = try
       load_sparlectra_config(paths.config_file; reload = true).webui.operation_log_retention_days
-    catch
-      nothing   # a broken configuration must not stop the pruning
+    catch err
+      # a broken configuration (unreadable, malformed, invalid value) must
+      # not stop the pruning
+      _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading the operation log retention")
+      nothing
     end
     options = _webui_operation_log_options(; retention_days = configured_days)
     for log_path in unique((paths.operation_log, webui_operation_log_path(root)))

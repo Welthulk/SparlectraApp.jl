@@ -284,6 +284,7 @@ function _webui_write_temp!(@nospecialize(write!), dst::AbstractString)::String
     # copy must be writable, its sidecars and sets are saved in place
     _webui_make_user_writable!(tmp)
   catch
+    # no fallback: any failure removes the temporary file and is passed on
     rm(tmp; force = true)
     rethrow()
   end
@@ -582,7 +583,9 @@ function _webui_classify_dat_content(path::AbstractString)::Symbol
   lowercase(splitext(path)[2]) == ".dat" || return :not_dat
   text = try
     read(path, String)
-  catch
+  catch err
+    # a file that cannot be read has no role
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "reading $(basename(path)) for its DAT role")
     return :unknown_dat
   end
   # a network deck is what the DTF reader takes as one, the rule of the
@@ -607,7 +610,9 @@ function _webui_is_cgmes_boundary_only(path::AbstractString)::Bool
   try
     profiles = union((f.profiles for f in CGMESImporter.summarizeCGMES(path = path).files)...)
     return isempty(intersect(profiles, (:EQ, :EQ_OP, :EQ_SC, :TP, :SSH))) && !isempty(intersect(profiles, (:EQ_BD, :EQ_BD_OP, :TP_BD)))
-  catch
+  catch err
+    # a delivery that cannot be read is no boundary set
+    _webui_unexpected_failure(err, _WEBUI_CGMES_READ_FAILURES, "probing $(basename(path)) as boundary set")
     return false
   end
 end
@@ -654,7 +659,9 @@ function _webui_cgmes_upload_role(path::AbstractString, directory::AbstractStrin
   # a boundary delivery next to it completes this one
   neighbours = try
     filter(n -> occursin(r"(?i)boundary|_bd_|_bd\.", n) && joinpath(directory, n) != path, readdir(directory))
-  catch
+  catch err
+    # a case folder that cannot be listed offers no neighbour
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "listing $(directory) for a boundary set")
     String[]
   end
   for n in neighbours
@@ -662,9 +669,8 @@ function _webui_cgmes_upload_role(path::AbstractString, directory::AbstractStrin
       s2 = CGMESImporter.summarizeCGMES(path = [path, joinpath(directory, n)])
       s2.boundary_missing_hint || return "✅ $(version) · $(proflist) · $(content) · boundary found in $(n), ready to compute"
     catch err
-      # a neighbour that is no readable CGMES file is simply not the
-      # boundary (the reader raises ErrorException or ArgumentError)
-      _webui_unexpected_failure(err, (ErrorException, ArgumentError, _WEBUI_FILE_FAILURES...), "probing $(n) as boundary")
+      # a neighbour that is no readable CGMES file is simply not the boundary
+      _webui_unexpected_failure(err, _WEBUI_CGMES_READ_FAILURES, "probing $(n) as boundary")
     end
   end
   # Last resort before bothering the user: the ENTSO-E test configurations are
@@ -698,8 +704,10 @@ function _webui_upload_analysis_note(path::AbstractString)::String
       return " · missing declared dependencies: $(shown) - full analysis in $(basename(report_file))"
     end
     return " - full analysis in $(basename(report_file))"
-  catch
-    # keep the role summary useful even when the analysis cannot be built
+  catch err
+    # keep the role summary useful even when the delivery cannot be read or
+    # the report cannot be written
+    _webui_unexpected_failure(err, _WEBUI_CGMES_READ_FAILURES, "building the import analysis of $(basename(path))")
     return ""
   end
 end
@@ -722,7 +730,9 @@ function _webui_try_supply_cgmes_boundary(path::AbstractString, directory::Abstr
   for cand in candidates
     ok = try
       !CGMESImporter.summarizeCGMES(path = [path, cand]).boundary_missing_hint
-    catch
+    catch err
+      # a cached folder that is no readable CGMES delivery does not fit
+      _webui_unexpected_failure(err, _WEBUI_CGMES_READ_FAILURES, "probing $(basename(cand)) as boundary")
       false
     end
     ok || continue
@@ -740,7 +750,10 @@ function _webui_try_supply_cgmes_boundary(path::AbstractString, directory::Abstr
         end
       end
       return name
-    catch
+    catch err
+      # the ZIP cannot be written (case folder not writable, full disk; the
+      # ZIP writer raises ArgumentError): no boundary is supplied
+      _webui_unexpected_failure(err, (ArgumentError, _WEBUI_FILE_FAILURES...), "writing the boundary ZIP $(name)")
       isfile(dest) && rm(dest; force = true)
       return ""
     end
@@ -763,7 +776,9 @@ const _WEBUI_CASE_SCAN_CACHE = Dict{String,Tuple{Float64,Int64,Any}}()
 function _webui_file_scan_memo(f::Function, path::AbstractString)
   st = try
     stat(path)
-  catch
+  catch err
+    # no file status (permissions): classified without the memo
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "reading the file status of $(path)")
     return f(path)
   end
   key = string(abspath(path), "|", nameof(f))
@@ -797,7 +812,10 @@ function _webui_is_case_json(path::AbstractString)::Bool
   try
     scf_validate_dataset(scf_json_parse(read(String(path), String)))
     return true
-  catch
+  catch err
+    # a JSON file that is no valid SCF case (a run artifact, a parse or
+    # schema error) or cannot be read stays out of the selector
+    _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "validating $(basename(path)) as SCF case")
     return false
   end
 end
@@ -1017,7 +1035,9 @@ function _webui_recall_selected_case(output_root::AbstractString)::String
   isfile(path) || return ""
   return try
     String(strip(read(path, String)))
-  catch
+  catch err
+    # a memory file that cannot be read remembers no case
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "recalling the selected case")
     ""
   end
 end
@@ -1343,12 +1363,15 @@ function _webui_case_config_field_values(casefile::AbstractString, case_director
       # a JSON file that is no current SCF case (parse error, old revision,
       # key outside the case scope) gives the form no values; the run
       # reports the reason
-      _webui_unexpected_failure(err, (ArgumentError, ErrorException, _WEBUI_FILE_FAILURES...), "reading the SCF case configuration of $(basename(path))")
+      _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading the SCF case configuration of $(basename(path))")
     end
   end
   try
     merge!(merged, load_case_config(path))
-  catch
+  catch err
+    # a case configuration file that cannot be read, is malformed or
+    # belongs to another case gives the form no values; the run reports it
+    _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading the case configuration of $(basename(path))")
     return Dict{String,Any}()
   end
   for (config_key, field, _) in _WEBUI_FORM_CONFIG_FIELDS
@@ -1729,8 +1752,10 @@ function _webui_case_config_dropped_keys(casefile::AbstractString, case_director
   dropped = String[]
   try
     scf_case_config(path; dropped)
-  catch
-    return String[]   # an unreadable block is reported by the run itself
+  catch err
+    # an unreadable or invalid block is reported by the run itself
+    _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading the dropped keys of $(basename(path))")
+    return String[]
   end
   return dropped
 end
@@ -1750,7 +1775,9 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
   path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
   cfg_path = try
     case_config_path(path)
-  catch
+  catch err
+    # a case folder that cannot be read has no configuration file to offer
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "locating the case configuration of $(basename(path))")
     return values
   end
   isfile(cfg_path) || return values
@@ -1759,7 +1786,9 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
     declared = strip(string(get(raw, "case", "")))
     # a shared-stem file of the other case carries the other case's form
     (isempty(declared) || declared == basename(path)) ? get(raw, "form", nothing) : nothing
-  catch
+  catch err
+    # an unreadable or malformed configuration file has no form block
+    _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading the form block of $(basename(cfg_path))")
     nothing
   end
   block isa AbstractDict || return values
@@ -1892,7 +1921,10 @@ function webui_form_state(; selected_casefile::AbstractString = "", selected_con
         raw = _webui_form_value(submitted_form, spec.field)
         values[spec.field] = try
           _webui_normalize_case_profile_form_value(spec.field, raw)
-        catch
+        catch err
+          # a posted value outside the options or of the wrong type is shown
+          # back as typed, so the user can correct it
+          _webui_unexpected_failure(err, (ArgumentError, InexactError), "showing the posted field $(spec.field)")
           _webui_form_string(raw)
         end
       end
@@ -1930,7 +1962,9 @@ function _webui_load_case_settings(output_root::AbstractString, casefile::Abstra
   source = isabspath(strip(String(casefile))) ? normpath(String(casefile)) : _webui_resolve_case_profile_source(casefile; case_directory)
   legacy = try
     _webui_legacy_case_settings_path(output_root, casefile; case_directory)
-  catch
+  catch err
+    # a case path without a sidecar place has no legacy sidecar
+    _webui_unexpected_failure(err, _WEBUI_CASE_PATH_FAILURES, "locating the legacy case settings sidecar")
     ""
   end
   if !isempty(legacy) && isfile(legacy)
@@ -1950,7 +1984,9 @@ function _webui_load_case_settings(output_root::AbstractString, casefile::Abstra
           spec === nothing && continue
           normalized = try
             _webui_normalize_case_profile_form_value(field, v)
-          catch
+          catch err
+            # a stored value outside the options or of the wrong type is not converted
+            _webui_unexpected_failure(err, (ArgumentError, InexactError), "converting the sidecar field $(field)")
             continue
           end
           normalized === nothing && continue
@@ -2107,7 +2143,9 @@ function _webui_case_format_hint(casefile::AbstractString; case_directory::Union
   startswith(lowercase(value), "cgmes:") && return :cgmes
   resolved = try
     _webui_resolve_case_profile_source(value; case_directory)
-  catch
+  catch err
+    # a value that does not resolve falls back to the syntactic hint below
+    _webui_unexpected_failure(err, _WEBUI_CASE_PATH_FAILURES, "resolving $(value) for the format hint")
     ""
   end
   # a shipped case that is not staged yet has its content in the package
@@ -2153,7 +2191,9 @@ function _webui_case_has_short_circuit_data(casefile::AbstractString)::Bool
   (isfile(path) || isdir(path)) || return true
   stamp = try
     mtime(path)
-  catch
+  catch err
+    # no file status: the cache entry carries no time stamp
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "reading the time stamp of $(path)")
     0.0
   end
   return lock(_WEBUI_SC_DATA_CACHE_LOCK) do
@@ -2182,7 +2222,9 @@ function _webui_case_has_short_circuit_data(casefile::AbstractString)::Bool
       # a motor with its locked-rotor ratio
       any(occursin("SynchronousMachine.satDirectSubtransX", f.content) || occursin("RotatingMachine.ratedS", f.content) || occursin("maxInitialSymShCCurrent", f.content) || occursin("EquivalentInjection.x", f.content) || occursin("AsynchronousMachine.iaIrRatio", f.content) for f in files)
       end
-    catch
+    catch err
+      # a case that cannot be read leaves the button on; the run reports why
+      _webui_unexpected_failure(err, _WEBUI_CGMES_READ_FAILURES, "probing $(basename(path)) for short-circuit data")
       true
     end
     _WEBUI_SC_DATA_CACHE[path] = (stamp, result)
@@ -2203,7 +2245,10 @@ function _webui_parse_form_value(value, type::Type{<:Number}, field::String)
   isempty(text) && throw(ArgumentError("Web UI field $(field) must not be empty."))
   try
     return parse(type, text)
-  catch
+  catch err
+    # no number (ArgumentError) or one the type cannot hold (OverflowError):
+    # the field is refused with its name
+    _webui_unexpected_failure(err, (ArgumentError, OverflowError), "parsing the field $(field)")
     throw(ArgumentError("Web UI field $(field) has invalid value $(repr(text))."))
   end
 end
@@ -2458,7 +2503,9 @@ function _webui_is_measurement_csv(path::AbstractString)::Bool
   isfile(path) || return false
   line = try
     open(io -> readline(io; keep = false), path, "r")
-  catch
+  catch err
+    # a file that cannot be read is no measurement set
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "reading the version line of $(basename(path))")
     return false
   end
   return strip(chopprefix(line, "﻿")) == "# sparlectra-measurements v1"
@@ -2537,7 +2584,9 @@ function _webui_measurement_set_provenance(path::AbstractString)::Dict{String,An
       end
       startswith(text, "sparlectra-taps") && (in_taps = true)
     end
-  catch
+  catch err
+    # a set that cannot be read has no provenance to show
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "reading the provenance of $(basename(path))")
     return Dict{String,Any}()
   end
   return out

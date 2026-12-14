@@ -88,6 +88,7 @@ function _webui_write_import_file_atomic(destination::AbstractString, data::Vect
     end
     mv(temp, destination; force = false)
   catch
+    # no fallback: any failure removes the temporary file and is passed on
     rm(temp; force = true)
     rethrow()
   end
@@ -123,7 +124,9 @@ function handle_powerflow_case_download(query::AbstractDict; output_root::Abstra
   # the user's own case directory.
   resolve(x) = try
     realpath(x)
-  catch
+  catch err
+    # a path that does not exist (realpath raises IOError) is compared as written
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "resolving $(x) for the case download")
     normpath(x)
   end
   # a bare name is looked up as every case is: the user's folder, the
@@ -378,7 +381,10 @@ function handle_powerflow_case_import(form::AbstractDict; output_root::AbstractS
         "matpower_case"
       end
       imported_roles[name] = role
-    catch
+    catch err
+      # the file cannot be written (a name taken meanwhile is an ArgumentError
+      # of mv) or its content cannot be read for the role
+      _webui_unexpected_failure(err, _WEBUI_CGMES_READ_FAILURES, "importing $(name)")
       push!(rejected, name => "write failure")
     end
   end
@@ -1085,7 +1091,9 @@ function handle_contingency_weights_download(query::AbstractDict; output_root::A
   (isempty(case) || basename(case) != case || occursin(r"[\\/]", case)) && return _webui_weights_redirect(case, "invalid case name")
   wf = try
     _webui_case_weights_path(case; case_directory = directory)
-  catch
+  catch err
+    # a case name without a weights place, or a case folder that cannot be listed
+    _webui_unexpected_failure(err, _WEBUI_CASE_PATH_FAILURES, "locating the contingency weights of $(case)")
     return _webui_weights_redirect(case, "invalid case name")
   end
   isfile(wf) || return _webui_weights_redirect(case, "no weight file for '$(case)'")
@@ -2213,7 +2221,16 @@ function handle_powerflow_config_editor_save(form::AbstractDict; operation_log::
     end
     # the keys whose values the editor changed are the user's from now on
     # (the template follow-up at start leaves them alone)
-    before_flat = isfile(config_file) ? (try _flatten_config_values!(Dict{String,Any}(), load_yaml_dict(config_file), "") catch; Dict{String,Any}() end) : Dict{String,Any}()
+    before_flat = Dict{String,Any}()
+    if isfile(config_file)
+      try
+        before_flat = _flatten_config_values!(Dict{String,Any}(), load_yaml_dict(config_file), "")
+      catch before_err
+        # a stored file that cannot be read or parsed: every key of the new
+        # text counts as edited
+        _webui_unexpected_failure(before_err, _WEBUI_READ_FAILURES, "reading the stored configuration before the edit")
+      end
+    end
     after_flat = _flatten_config_values!(Dict{String,Any}(), parsed, "")
     edited_keys = [k for (k, v) in after_flat if get(before_flat, k, nothing) != v]
     backup_path = _config_editor_backup_path(config_file)
@@ -2838,7 +2855,10 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
     else
       (0, nothing, "")
     end
-  catch
+  catch err
+    # a selected case file that cannot be read or is no SCF document shows
+    # no own measurement set
+    _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading the measurement block of $(selected)")
     (0, nothing, "")
   end
   # the picker offers only the sets that belong to the selected case: a set

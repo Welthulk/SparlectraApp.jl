@@ -106,12 +106,16 @@ function webui_runtime_flavor()
   isempty(app_built) || return (kind = :app, built = String(app_built))
   img = try
     unsafe_string(Base.JLOptions().image_file)
-  catch
+  catch err
+    # no image file name in the options (a null pointer)
+    _webui_unexpected_failure(err, (ArgumentError,), "reading the image file of the session")
     ""
   end
   simg = try
     webui_sysimage_path()
-  catch
+  catch err
+    # no home folder to place the user root in
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "locating the sysimage")
     ""
   end
   # realpath on both sides: the flatpak state root is a symlink onto
@@ -119,7 +123,9 @@ function webui_runtime_flavor()
   same = false
   try
     same = !isempty(img) && !isempty(simg) && isfile(img) && isfile(simg) && realpath(img) == realpath(simg)
-  catch
+  catch err
+    # an image removed between the check and realpath
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "comparing the session image with the sysimage")
     same = false
   end
   if same
@@ -177,7 +183,10 @@ function webui_sysimage_problem(; image_path::AbstractString = webui_sysimage_pa
   (isfile(image_path) && isfile(meta_path)) || return "no sysimage found"
   meta = try
     TOML.parsefile(meta_path)
-  catch
+  catch err
+    # malformed TOML (ParserError), a file removed meanwhile (parsefile
+    # raises ErrorException) or one that cannot be read
+    _webui_unexpected_failure(err, (TOML.ParserError, ErrorException, _WEBUI_FILE_FAILURES...), "reading the sysimage metadata")
     return "the sysimage metadata is unreadable"
   end
   built_for = get(meta, "julia_version", "")
@@ -372,7 +381,9 @@ function _session_image_mtime()::Float64
   if !_SESSION_IMAGE_SEEN[]
     img = try
       unsafe_string(Base.JLOptions().image_file)
-    catch
+    catch err
+      # no image file name in the options (a null pointer)
+      _webui_unexpected_failure(err, (ArgumentError,), "reading the image file of the session")
       ""
     end
     _SESSION_IMAGE_MTIME[] = isempty(img) || !isfile(img) ? 0.0 : mtime(img)
@@ -391,7 +402,9 @@ False for a native session, which has no image to be behind.
 function sysimage_restart_pending(; output_root::AbstractString = default_webui_output_root())::Bool
   flavor = try
     webui_runtime_flavor()
-  catch
+  catch err
+    # the image or its meta file cannot be read: taken as a native session
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "detecting how the session was started")
     (kind = :native, built = nothing)
   end
   flavor.kind === :sysimage || return false

@@ -55,7 +55,9 @@ function _api_execution_failure(reason::String, message::String; run_id::String,
   end
   timing_mode = try
     _api_timing_mode(performance_timing)
-  catch
+  catch err
+    # an invalid timing mode in the failed request writes no timing log
+    _webui_unexpected_failure(err, (ArgumentError,), "reading the performance timing mode of a failed run")
     :off
   end
   if timing_mode !== :off
