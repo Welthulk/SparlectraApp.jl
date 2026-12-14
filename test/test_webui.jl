@@ -2275,12 +2275,13 @@ function run_webui_fast_tests()
                     # every value reaches install_workshops.jl as one argument
                     # (a space and a glob character in the folder name), and
                     # the downloaded copy of the script is gone after the run.
-                    # A fake julia prints its arguments, a fake curl writes
-                    # the download.
+                    # A fake julia prints its arguments, a fake curl prints
+                    # the URL it is given and writes the download: the
+                    # installer comes from SparlectraWorkshops.jl (2.0.0).
                     wsbin = joinpath(tmp, "wsbin")
                     mkpath(wsbin)
                     write(joinpath(wsbin, "julia"), "#!/bin/sh\n[ \"\$1\" = --version ] && { echo 'julia version 1.12.0'; exit 0; }\n[ \"\$2\" = -e ] && exit 0\nshift 2\nfor a in \"\$@\"; do echo \"ARG=\$a\"; done\n")
-                    write(joinpath(wsbin, "curl"), "#!/bin/sh\nwhile [ \$# -gt 0 ]; do [ \"\$1\" = -o ] && { echo 'exit(0)' > \"\$2\"; exit 0; }; shift; done\nexit 22\n")
+                    write(joinpath(wsbin, "curl"), "#!/bin/sh\nwhile [ \$# -gt 0 ]; do case \"\$1\" in https://*) echo \"URL=\$1\" ;; esac; [ \"\$1\" = -o ] && { echo 'exit(0)' > \"\$2\"; exit 0; }; shift; done\nexit 22\n")
                     chmod(joinpath(wsbin, "julia"), 0o755)
                     chmod(joinpath(wsbin, "curl"), 0o755)
                     wsdir = joinpath(tmp, "ws plain")
@@ -2294,6 +2295,7 @@ function run_webui_fast_tests()
                     @test wsproc.exitcode == 0
                     wsargs = [l[5:end] for l in split(wsout, '\n') if startswith(l, "ARG=")]
                     @test wsargs == ["--dir", folder, "--rev", "a b", "--no-start"]
+                    @test [l[5:end] for l in split(wsout, '\n') if startswith(l, "URL=")] == ["https://raw.githubusercontent.com/Welthulk/SparlectraWorkshops.jl/main/tools/install_workshops.jl"]
                     @test isempty(readdir(wstmp))
                     println("  update: sh installer and updater runs ran")
                 end

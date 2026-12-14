@@ -25,7 +25,7 @@ rem          Also works straight from the docs without a GitHub checkout;
 rem          run in PowerShell in the folder where SparlectraApp should live:
 rem            iwr -useb https://raw.githubusercontent.com/Welthulk/SparlectraApp.jl/main/tools/install_webui.bat -OutFile install_webui.bat; .\install_webui.bat
 rem          --workshops sets up the workshop notebooks instead of the Web
-rem          UI (Julia, then tools\install_workshops.jl of Sparlectra.jl):
+rem          UI (Julia, then tools\install_workshops.jl of SparlectraWorkshops.jl):
 rem            .\install_webui.bat --workshops
 rem          Options of the workshop mode: --dir <folder>, --rev <branch>,
 rem          --path <checkout>, --no-start. --no-start also works for the
@@ -109,7 +109,7 @@ if errorlevel 1 (
 julia --version
 
 rem --- Workshop mode ------------------------------------------------------------
-rem Everything after Julia is in tools\install_workshops.jl of Sparlectra.jl,
+rem Everything after Julia is in tools\install_workshops.jl of SparlectraWorkshops.jl,
 rem one file for Linux, macOS and Windows, fetched from its main branch.
 if not defined WORKSHOPS goto webui_mode
 rem Sparlectra needs Julia 1.12 or newer (julia = "1.12" in Project.toml)
@@ -129,7 +129,7 @@ set "WS_JL=%WS_TMP%"
 rem a copy left by a run stopped with Ctrl+C must not stand in for a failed
 rem download, so it goes first and the exit code of the download counts
 if exist "%WS_TMP%" del "%WS_TMP%" >nul 2>nul
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; try { Invoke-WebRequest 'https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/tools/install_workshops.jl' -OutFile '%WS_JL%' } catch { exit 1 }"
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; try { Invoke-WebRequest 'https://raw.githubusercontent.com/Welthulk/SparlectraWorkshops.jl/main/tools/install_workshops.jl' -OutFile '%WS_JL%' } catch { exit 1 }"
 if errorlevel 1 goto ws_download_failed
 if not exist "%WS_JL%" goto ws_download_failed
 goto ws_run

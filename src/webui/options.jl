@@ -38,7 +38,8 @@ const _WEBUI_QLIMIT_ENFORCEMENT_MODE_VALUES = (:active_set, :classic_simultaneou
 const _WEBUI_PERFORMANCE_TIMING_VALUES = WEBUI_PERFORMANCE_TIMING_VALUES
 
 # Visibility: :basic exactly for
-# the config keys that appear in at least one workshop under docs/lit or
+# the config keys that appear in at least one workshop of
+# SparlectraWorkshops.jl (workshops/lit) or
 # in configuration.yaml.example without a default; every other config-key
 # spec is :expert. Request-only fields (config_key nothing) keep their own
 # visibility, the criterion covers the 63 config-backed form options.

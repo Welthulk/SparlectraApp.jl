@@ -27,7 +27,7 @@
 #          When piped, SparlectraApp is placed in a SparlectraApp/ folder inside
 #          the CURRENT directory; run the one-liner where it should live.
 #          --workshops sets up the workshop notebooks instead of the Web
-#          UI (Julia, then tools/install_workshops.jl of Sparlectra.jl):
+#          UI (Julia, then tools/install_workshops.jl of SparlectraWorkshops.jl):
 #            curl -fsSL .../tools/install_webui.sh | sh -s -- --workshops
 #          Options of the workshop mode: --dir <folder>, --rev <branch>,
 #          --path <checkout>, --no-start. --no-start also works for the
@@ -126,7 +126,7 @@ fi
 echo "Julia: $(julia --version)"
 
 # --- Workshop mode ------------------------------------------------------------
-# Everything after Julia is in tools/install_workshops.jl of Sparlectra.jl,
+# Everything after Julia is in tools/install_workshops.jl of SparlectraWorkshops.jl,
 # one file for Linux, macOS and Windows, fetched from its main branch.
 if [ -n "$WORKSHOPS" ]; then
   # Sparlectra needs Julia 1.12 or newer (julia = "1.12" in Project.toml).
@@ -149,9 +149,9 @@ if [ -n "$WORKSHOPS" ]; then
     trap 'exit 129' HUP
     WS_JL="$WS_TMP"
     if command -v curl >/dev/null 2>&1; then
-      curl -fsSL "https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/tools/install_workshops.jl" -o "$WS_JL" || { echo "Download of install_workshops.jl failed."; exit 1; }
+      curl -fsSL "https://raw.githubusercontent.com/Welthulk/SparlectraWorkshops.jl/main/tools/install_workshops.jl" -o "$WS_JL" || { echo "Download of install_workshops.jl failed."; exit 1; }
     else
-      wget -qO "$WS_JL" "https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/tools/install_workshops.jl" || { echo "Download of install_workshops.jl failed."; exit 1; }
+      wget -qO "$WS_JL" "https://raw.githubusercontent.com/Welthulk/SparlectraWorkshops.jl/main/tools/install_workshops.jl" || { echo "Download of install_workshops.jl failed."; exit 1; }
     fi
   fi
   # piped (curl | sh), stdin is this script; Jupyter's questions and Ctrl+C
