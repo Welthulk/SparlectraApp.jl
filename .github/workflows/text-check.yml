@@ -1,0 +1,112 @@
+name: text check
+
+# Second net behind the local checks: fails when a listed term reaches the
+# repository or one of its texts. The list comes from an encrypted secret
+# and is never printed; on a hit the job only fails, without term, file or
+# line, because the log of a public repository is public.
+
+on:
+  push:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  release:
+    types: [created, published, edited]
+  discussion:
+    types: [created, edited]
+  discussion_comment:
+    types: [created, edited]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      # the repository content is read only for pushes and scheduled runs;
+      # events of pull requests from forks never check out their code
+      - name: Checkout
+        if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check
+        env:
+          LIST: ${{ secrets.TEXT_CHECK_LIST }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          LC_ALL: C.UTF-8
+          # reviews on pull requests from forks get no secret; they are
+          # skipped here and checked by the owner's daily check instead
+          FORK_REVIEW: ${{ (github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment') && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set +x
+          if [ "$FORK_REVIEW" = true ]; then echo "text check skipped"; exit 0; fi
+          if [ -z "$LIST" ]; then echo "text check: list not available"; exit 1; fi
+          d="$RUNNER_TEMP/tc"
+          mkdir -p "$d"
+          printf '%s' "$LIST" | base64 -d > "$d/list"
+          sed -n 's/^N\t//p' "$d/list" > "$d/names"
+          sed -n 's/^A\t//p' "$d/list" > "$d/ai"
+          sed -n 's/^P\t//p' "$d/list" > "$d/paths"
+          pat=$(cat "$d/names")
+          fail=0
+          # texts of the event (titles, bodies, comments, release notes,
+          # commit messages and authors of a push, ref names)
+          jq -r '[.pull_request.title, .pull_request.body, .pull_request.head.ref, .issue.title, .issue.body,
+                  .comment.body, .review.body, .release.name, .release.body, .release.tag_name,
+                  .discussion.title, .discussion.body, .ref,
+                  (.commits // [] | .[] | .message, .author.name, .author.email, .committer.name, .committer.email)]
+                 | map(select(. != null)) | .[]' "$GITHUB_EVENT_PATH" > "$d/texts"
+          grep -q -i -P -- "$pat" "$d/texts" && fail=1
+          grep -q -i -F -f "$d/ai" "$d/texts" && fail=1
+          if [ -d .git ]; then
+            # file content and paths of the current tree
+            git grep -q -I -i -P -e "$pat" && fail=1
+            git ls-files | grep -q -i -P -- "$pat" && fail=1
+            git ls-files | grep -q -F -f "$d/paths" && fail=1
+            # AI terms: exempt is only the section "Development and
+            # maintenance" in an approved wording (list lines S<TAB>k<TAB>line),
+            # and only in README.md and docs/src/index.md
+            for k in $(sed -n 's/^S\t\([0-9]*\)\t.*/\1/p' "$d/list" | sort -u); do
+              awk -F'\t' -v k="$k" '$1 == "S" && $2 == k { sub(/^S\t[0-9]*\t/, ""); print }' "$d/list" > "$d/sec_$k"
+            done
+            git grep -q -I -i -F -f "$d/ai" -- . ':(exclude,glob)**/README.md' ':(exclude)docs/src/index.md' && fail=1
+            for r in $(git ls-files '*README.md' 'docs/src/index.md'); do
+              awk 's == 0 && $0 == "## Development and maintenance" { s = 1 }
+                   s == 1 && /^## / && $0 != "## Development and maintenance" { s = 2 }
+                   s == 1 { b[++n] = $0 }
+                   END { while (n > 0 && b[n] ~ /^[ \t]*$/) n--; for (i = 1; i <= n; i++) print b[i] }' "$r" > "$d/cur"
+              ok=0
+              for f in "$d"/sec_*; do
+                [ -s "$d/cur" ] && [ -e "$f" ] && cmp -s "$f" "$d/cur" && ok=1
+              done
+              if [ "$ok" = 1 ]; then
+                awk 's == 0 && $0 == "## Development and maintenance" { s = 1; next } s == 1 && /^## / { s = 2 } s != 1' "$r" | grep -q -i -F -f "$d/ai" && fail=1
+              else
+                grep -q -i -F -f "$d/ai" "$r" && fail=1
+              fi
+            done
+            # archives in the tree: zip members as text
+            for z in $(git ls-files '*.zip'); do
+              unzip -p "$z" 2>/dev/null | grep -a -q -i -P -- "$pat" && fail=1
+            done
+            # the pushed commits: added lines, messages, authors
+            if [ "${{ github.event_name }}" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE" 2>/dev/null; then
+              git log -p --format='%B%n%an %ae%n%cn %ce' "$BEFORE..$AFTER" | grep -a -q -i -P -- "$pat" && fail=1
+            fi
+          fi
+          rm -rf "$d"
+          if [ "$fail" -ne 0 ]; then echo "text check failed"; exit 1; fi
+          echo "text check passed"
