@@ -980,14 +980,6 @@ function _webui_error_alert_html(error_message)::String
   return "<div class=\"alert alert-error error\" role=\"alert\"><span>$(_webui_escape(error_message))</span></div>"
 end
 
-"""
-    _webui_feedback_modal_html(parts) -> String
-
-Combine one-off feedback/error messages (submission errors, case-import
-results, case-settings-loaded notices) into a single dismissible `<dialog>`
-popup instead of pushing them inline into the page flow. Returns `""` when
-every part is empty, so no empty modal is rendered.
-"""
 # The keys of the configuration file whose values were not taken (the value
 # fallback the Web UI loads its configuration with, see
 # with_config_value_fallback): file, key, value, allowed values and the
@@ -998,6 +990,14 @@ function _webui_config_value_notice_html(notices::AbstractVector{<:AbstractStrin
   return "<div class=\"alert alert-warning config-value-notice\" role=\"status\"><span><strong>Configuration values not taken, their defaults apply:</strong><ul>$(items)</ul>The rest of the configuration is used. Correct the file to remove this notice.</span></div>"
 end
 
+"""
+    _webui_feedback_modal_html(parts) -> String
+
+Combine one-off feedback/error messages (submission errors, case-import
+results, case-settings-loaded notices) into a single dismissible `<dialog>`
+popup instead of pushing them inline into the page flow. Returns `""` when
+every part is empty, so no empty modal is rendered.
+"""
 function _webui_feedback_modal_html(parts::AbstractVector{<:AbstractString})::String
   content = join(filter(!isempty, parts), "")
   isempty(content) && return ""
