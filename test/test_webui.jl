@@ -194,6 +194,42 @@ function run_webui_fast_tests()
             staged_copy = joinpath(ro_dir, "staged.yaml")
             SparlectraApp._webui_stage_shipped_file!(d -> cp(ro_src, d), () -> "", staged_copy)
             @test filemode(staged_copy) & 0o200 != 0
+            # a read-only copy an earlier first start left is repaired when
+            # it is staged again (content kept) or used as configuration
+            old_copy = joinpath(ro_dir, "old_staged.yaml")
+            write(old_copy, "kept\n")
+            chmod(old_copy, 0o444)
+            ro_log = joinpath(ro_dir, "log")
+            ro_known = Set([bytes2hex(sha256("kept\n"))])
+            @test SparlectraApp._webui_stage_shipped_file!(d -> cp(ro_src, d), () -> bytes2hex(sha256("kept\n")), old_copy; known = ro_known, operation_log = ro_log).status === :current
+            @test filemode(old_copy) & 0o200 != 0 && read(old_copy, String) == "kept\n"
+            @test occursin("shipped_case_file_made_writable", read(SparlectraApp.webui_operation_log_path(ro_log), String))
+            @test !SparlectraApp._webui_repair_user_copy!(old_copy)   # writable already: nothing to do
+            # a best-effort catch: the named failure passes quietly, any
+            # other error is logged at debug level
+            @test !SparlectraApp._webui_unexpected_failure(Base.IOError("closed", 0), SparlectraApp._WEBUI_FILE_FAILURES, "probe")
+            @test_logs (:debug, r"probe failed") min_level = Logging.Debug @test SparlectraApp._webui_unexpected_failure(ErrorException("boom"), SparlectraApp._WEBUI_FILE_FAILURES, "probe")
+            ro_root = mktempdir()
+            ro_config = SparlectraApp.default_webui_config_path(ro_root)
+            mkpath(dirname(ro_config))
+            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, ro_config)
+            chmod(ro_config, 0o444)
+            SparlectraApp._provision_webui_runtime!(ro_root, nothing)
+            @test filemode(ro_config) & 0o200 != 0
+            # companions: staging a case whose copy exists already adds the
+            # companions that are missing and leaves the existing files
+            comp_dir = joinpath(ro_dir, "companions")
+            comp_case = SparlectraApp._webui_stage_bundled_case!(app_root, comp_dir, "sp_case14.scf.json")
+            comp_csv = joinpath(comp_dir, "sp_case14.measurements.csv")
+            comp_cfg = joinpath(comp_dir, "sp_case14.config.yaml")
+            @test isfile(comp_csv) && isfile(comp_cfg)
+            rm(comp_csv)
+            write(comp_cfg, "# changed by the user\n")
+            chmod(comp_case, 0o444)
+            @test SparlectraApp._webui_stage_bundled_case!(app_root, comp_dir, "sp_case14.scf.json") == comp_case
+            @test read(comp_csv) == read(joinpath(app_root, "data", "scf", "sp_case14.measurements.csv"))
+            @test read(comp_cfg, String) == "# changed by the user\n"
+            @test filemode(comp_case) & 0o200 != 0
             for f in ("sp_case14.scf.json", "sp_case14.measurements.csv", "sp_case14.config.yaml", "sp_case14_cgmes.zip")
                 @test SparlectraApp._webui_shipped_sha256(joinpath(cache, f)) in shipped[f]
             end

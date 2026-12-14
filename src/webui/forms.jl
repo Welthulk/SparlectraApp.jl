@@ -298,6 +298,23 @@ _webui_make_user_writable!(path::AbstractString) = (chmod(path, filemode(path) |
 # `cp` for a file the user owns afterwards (see _webui_make_user_writable!)
 _webui_user_copy!(src::AbstractString, dst::AbstractString; force::Bool = false) = _webui_make_user_writable!(cp(src, dst; force))
 
+# A copy an earlier version made kept the read-only mode of the package file
+# (before _webui_user_copy!). The Web UI repairs such a copy when it stages
+# or uses it: the owner gets write permission back. Returns whether the mode
+# changed; a file chmod refuses (not the user's) stays as it is.
+function _webui_repair_user_copy!(path::AbstractString)::Bool
+  isfile(path) || return false
+  filemode(path) & 0o200 == 0 || return false
+  try
+    _webui_make_user_writable!(path)
+  catch err
+    # chmod refuses a file of another owner (SystemError, IOError)
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "making $(basename(path)) writable")
+    return false
+  end
+  return true
+end
+
 """
     _webui_stage_shipped_file!(write!, current_sha256, dst; known=nothing, operation_log=nothing, today=Dates.today()) -> NamedTuple
 
@@ -307,7 +324,10 @@ is replaced only when `known` (the hashes of its name from the hash list)
 and an `operation_log` are given and its content equals an EARLIER version
 (hash as [`_webui_shipped_sha256`](@ref)): equal to the current version
 (`current_sha256()`) it is left alone, and content that matches no listed
-version (a copy the user changed) is never touched. The replacement is
+version (a copy the user changed) is never touched; only an existing
+copy without owner write permission (made read only by an earlier version)
+gets it back, logged as `shipped_case_file_made_writable` when an
+`operation_log` is given. The replacement is
 written to a temporary file first; then the old copy is renamed to
 `<name>.replaced-<date>` and the new file into place. The operation log
 gets `shipped_case_file_replacing` (naming the kept copy) before the
@@ -331,6 +351,10 @@ function _webui_stage_shipped_file!(@nospecialize(write!), @nospecialize(current
       return (status = :kept, old_sha256 = "", new_sha256 = "", kept_as = "")
     end
     return (status = :copied, old_sha256 = "", new_sha256 = "", kept_as = "")
+  end
+  # an existing copy of an earlier first start may still be read only
+  if _webui_repair_user_copy!(dst) && operation_log !== nothing
+    record_webui_operation!(operation_log, "shipped_case_file_made_writable"; route = "/powerflow", method = "START", user_action = false, status = "repaired", file = basename(dst))
   end
   (known === nothing || operation_log === nothing) && return (status = :kept, old_sha256 = "", new_sha256 = "", kept_as = "")
   old = _webui_shipped_sha256(dst)
@@ -408,7 +432,8 @@ stage it into `case_directory`.
 Returns the staged (or already cached) absolute path, or `nothing` when no
 bundled source carries the name. An SCF demo case is staged WITH its
 sidecars (`<stem>.config.yaml` pins the machine-neutral resolution, the
-measurement CSVs belong to the case); existing cache files are not
+measurement CSVs belong to the case); a missing companion is staged also
+when the case copy exists already. Existing cache files are not
 overwritten here, so user-saved settings survive (a copy that still holds an
 earlier shipped version is replaced at Web UI start by
 [`_webui_refresh_shipped_copies!`](@ref)). With no writable
@@ -430,13 +455,14 @@ function _webui_stage_bundled_case!(application_root::AbstractString, case_direc
   case_directory === nothing && return bundled
   mkpath(case_directory)
   cached = joinpath(String(case_directory), name)
-  if !isfile(cached)
-    # the companions travel with the case, enumerated by the single
-    # definition: config pin, measurement CSVs, weights
-    for src in vcat([bundled], case_companion_files(bundled))
-      dst = joinpath(String(case_directory), basename(src))
-      _webui_stage_shipped_file!(d -> cp(src, d), () -> "", dst)
-    end
+  # the companions travel with the case, enumerated by the single
+  # definition: config pin, measurement CSVs, weights. Each missing file is
+  # staged on its own, also when the case copy exists already (a companion
+  # shipped later, or one an interrupted staging did not reach); existing
+  # files stay as they are.
+  for src in vcat([bundled], case_companion_files(bundled))
+    dst = joinpath(String(case_directory), basename(src))
+    _webui_stage_shipped_file!(d -> cp(src, d), () -> "", dst)
   end
   return cached
 end
