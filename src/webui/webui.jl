@@ -186,6 +186,25 @@ function _git_head_commit_sha(root::AbstractString)::Union{String,Nothing}
   end
 end
 
+"""
+    _webui_unexpected_failure(err, expected, what) -> Bool
+
+For the catch of a best-effort step (a cache warm-up, a convenience file, a
+log line): the failure types the step expects (`expected`, a tuple of
+exception types) pass quietly, any other error is logged at debug level
+with its backtrace so it does not vanish. Returns whether it was
+unexpected. Call it inside the `catch` block.
+"""
+function _webui_unexpected_failure(err, expected::Tuple, what::AbstractString)::Bool
+  any(T -> err isa T, expected) && return false
+  @debug "Sparlectra Web UI: $(what) failed" exception = (err, catch_backtrace())
+  return true
+end
+
+# a file or folder that cannot be read or written (permissions, removed
+# meanwhile, full disk)
+const _WEBUI_FILE_FAILURES = (Base.IOError, SystemError)
+
 include("sysimage.jl")
 include("options.jl")
 include("forms.jl")
@@ -308,7 +327,9 @@ function _webui_serve_client(socket::Sockets.TCPSocket, output_root::String, run
       # outside route_sparlectra_webui: bind the connection for the header
       page = Base.ScopedValues.with(() -> render_webui_error(500, sprint(showerror, err)), _WEBUI_REQUEST_CONNECTION => runtime.connection)
       _webui_write_response(socket, _webui_html(page; status = 500))
-    catch
+    catch page_err
+      # the client closed the connection before the error page went out
+      _webui_unexpected_failure(page_err, (Base.IOError,), "writing the error page")
     end
   finally
     _webui_finish_request!(runtime)
@@ -568,7 +589,9 @@ function _webui_port_holds_sparlectra(host_string::AbstractString, port::Integer
   finally
     try
       close(sock)
-    catch
+    catch close_err
+      # the peer reset the probe connection
+      _webui_unexpected_failure(close_err, (Base.IOError,), "closing the probe connection")
     end
   end
 end
@@ -1120,8 +1143,8 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   # Pre-warm the case-selector scan in the background: the first form render
   # otherwise pays the content classification of the whole case directory
   # (large CGMES ZIPs make that seconds). The memo cache in forms.jl keeps
-  # every later render fast; failures stay silent, startup must not depend
-  # on the cache directory being readable.
+  # every later render fast. Startup does not wait for this task and must
+  # not depend on the case directory being readable.
   @async try
     # short delay so the cooperative scheduler returns control to the
     # startup path first: the server banner and the browser open within a
@@ -1131,7 +1154,17 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
     sleep(1.0)
     _webui_casefile_options_in_directory(paths.case_directory)
     _webui_for002_reference_options_in_directory(paths.case_directory)
-  catch
+  catch err
+    # expected: an unreadable case directory (permissions, removed
+    # meanwhile); the first form render meets it again and reports it.
+    # Anything else goes to the debug log and the operation log.
+    if _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "pre-warming the case selector")
+      try
+        record_webui_operation!(paths.operation_log, "case_selector_prewarm_failed"; route = "/powerflow", method = "START", status = "failed", user_action = false, message = sprint(showerror, err))
+      catch log_err
+        _webui_unexpected_failure(log_err, _WEBUI_FILE_FAILURES, "logging the failed case selector pre-warm")
+      end
+    end
   end
   browser_monitor_task = nothing
   if open_browser

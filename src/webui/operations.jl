@@ -153,7 +153,10 @@ function _compact_webui_operation_log!(path::AbstractString; max_entries::Intege
     try
       _parse_service_json(line)
       push!(valid_lines, line)
-    catch
+    catch err
+      # a line cut off by an interrupted write is dropped: the parser raises
+      # ErrorException, or BoundsError/StringIndexError at the cut
+      _webui_unexpected_failure(err, (ErrorException, BoundsError, StringIndexError), "parsing an operation log line")
     end
   end
   length(valid_lines) > max_entries || return false

@@ -130,7 +130,9 @@ function webui_runtime_flavor()
         m = match(r"built_at\s*=\s*\"([^\"]+)\"", read(meta, String))
         m !== nothing && (built = String(m.captures[1]))
       end
-    catch
+    catch err
+      # an unreadable meta file: the build time falls back to the image mtime
+      _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "reading the sysimage meta file")
     end
     built === nothing && (built = Libc.strftime("%Y-%m-%dT%H:%M:%S", mtime(img)))
     return (kind = :sysimage, built = built)

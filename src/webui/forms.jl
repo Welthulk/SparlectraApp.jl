@@ -631,7 +631,10 @@ function _webui_cgmes_upload_role(path::AbstractString, directory::AbstractStrin
     try
       s2 = CGMESImporter.summarizeCGMES(path = [path, joinpath(directory, n)])
       s2.boundary_missing_hint || return "✅ $(version) · $(proflist) · $(content) · boundary found in $(n), ready to compute"
-    catch
+    catch err
+      # a neighbour that is no readable CGMES file is simply not the
+      # boundary (the reader raises ErrorException or ArgumentError)
+      _webui_unexpected_failure(err, (ErrorException, ArgumentError, _WEBUI_FILE_FAILURES...), "probing $(n) as boundary")
     end
   end
   # Last resort before bothering the user: the ENTSO-E test configurations are
@@ -971,8 +974,10 @@ function _webui_remember_selected_case!(output_root::AbstractString, casefile::A
       mkpath(dirname(path))
       write(path, name)
     end
-  catch
-    # remembering is a convenience; failing to persist must never break a render
+  catch err
+    # remembering is a convenience; an output root that cannot be written
+    # must never break a render
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "remembering the selected case")
   end
   return name
 end
@@ -1181,7 +1186,9 @@ end
 function _webui_log_case_settings_load(output_root::AbstractString, event::AbstractString; fields...)
   try
     record_webui_operation!(output_root, event; route = "/powerflow", method = "GET", user_action = true, fields...)
-  catch
+  catch err
+    # an operation log that cannot be written does not stop loading the case
+    _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "logging $(event)")
   end
   return nothing
 end
@@ -1297,7 +1304,11 @@ function _webui_case_config_field_values(casefile::AbstractString, case_director
   if lowercase(splitext(path)[2]) == ".json" && isfile(path)
     try
       merge!(merged, scf_case_config(path; dropped = String[]))
-    catch
+    catch err
+      # a JSON file that is no current SCF case (parse error, old revision,
+      # key outside the case scope) gives the form no values; the run
+      # reports the reason
+      _webui_unexpected_failure(err, (ArgumentError, ErrorException, _WEBUI_FILE_FAILURES...), "reading the SCF case configuration of $(basename(path))")
     end
   end
   try
@@ -1309,7 +1320,10 @@ function _webui_case_config_field_values(casefile::AbstractString, case_director
     haskey(merged, config_key) || continue
     try
       values[field] = _webui_normalize_case_profile_form_value(field, merged[config_key])
-    catch
+    catch err
+      # a stored value the form cannot show (wrong type, outside the
+      # options) leaves the field at its default
+      _webui_unexpected_failure(err, (ArgumentError,), "showing $(config_key) in the form")
     end
   end
   return values
@@ -1720,7 +1734,10 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
     try
       normalized = _webui_normalize_case_profile_form_value(field, v)
       normalized === nothing || (values[field] = normalized)
-    catch
+    catch err
+      # a stored value the form cannot show (wrong type, outside the
+      # options) leaves the field at its default
+      _webui_unexpected_failure(err, (ArgumentError,), "showing the form field $(field)")
     end
   end
   # case_format deliberately has no option spec (it names the input rather

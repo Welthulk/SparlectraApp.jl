@@ -969,7 +969,10 @@ function handle_contingency_weights_page(query::AbstractDict; output_root::Abstr
   stored = Dict{String,Float64}()
   isfile(wf) && try
     stored = readContingencyWeightsCSV(wf)
-  catch
+  catch err
+    # a malformed weights file (ArgumentError with the line) opens the
+    # editor with its raw text and no parsed weights, so it can be fixed
+    _webui_unexpected_failure(err, (ArgumentError, _WEBUI_FILE_FAILURES...), "reading the contingency weights of $(case)")
   end
   # seed element names from the case (expensive: build the net once)
   net_error = ""
@@ -2394,7 +2397,10 @@ function handle_powerflow_case_settings_save(run_id::AbstractString, form::Abstr
     legacy = _webui_legacy_case_settings_path(output_root, case_settings_source)
     stale_sidecar = isfile(legacy)
     stale_sidecar && rm(legacy; force = true)
-  catch
+  catch err
+    # a case path without a sidecar place (ArgumentError) or a sidecar that
+    # cannot be removed; the save itself succeeded
+    _webui_unexpected_failure(err, (ArgumentError, _WEBUI_FILE_FAILURES...), "removing the legacy case settings sidecar")
   end
   record_webui_operation!(operation_log, "case_settings_saved"; route = "/powerflow/result/$(run_id)/case-settings/save", method = "POST", user_action = true, run_id, status = "succeeded", profile_path = written_path, saved_keys = length(keep), form_fields = length(form_fields), adopted_from_config = length(plan.adopted), machine_scope_dropped = join(dropped_keys, ","), stale_sidecar_removed = stale_sidecar)
   case_dir = _webui_case_directory(; application_root = _webui_application_root(), output_root = output_root)
