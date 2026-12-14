@@ -988,6 +988,16 @@ results, case-settings-loaded notices) into a single dismissible `<dialog>`
 popup instead of pushing them inline into the page flow. Returns `""` when
 every part is empty, so no empty modal is rendered.
 """
+# The keys of the configuration file whose values were not taken (the value
+# fallback the Web UI loads its configuration with, see
+# with_config_value_fallback): file, key, value, allowed values and the
+# default that applies, one line each.
+function _webui_config_value_notice_html(notices::AbstractVector{<:AbstractString})::String
+  isempty(notices) && return ""
+  items = join(("<li>$(_webui_escape(n))</li>" for n in notices), "")
+  return "<div class=\"alert alert-warning config-value-notice\" role=\"status\"><span><strong>Configuration values not taken, their defaults apply:</strong><ul>$(items)</ul>The rest of the configuration is used. Correct the file to remove this notice.</span></div>"
+end
+
 function _webui_feedback_modal_html(parts::AbstractVector{<:AbstractString})::String
   content = join(filter(!isempty, parts), "")
   isempty(content) && return ""
@@ -1045,9 +1055,11 @@ function _webui_case_context(;
       ""
     end
   end
-  casefiles = case_directory === nothing ? _webui_casefile_options(application_root) : _webui_casefile_options_in_directory(case_directory)
-  # the shipped cases (data/scf, data/PGM) are always offered; on first use
-  # the run path stages them into the cache with their sidecars
+  # the cases of the user's folder and of the scratch space (downloads)
+  casefiles = case_directory === nothing ? _webui_casefile_options(application_root) : _webui_casefile_options_searched(case_directory)
+  # the shipped cases (data/scf, data/PGM, ...) are always offered; they are
+  # read where the package ships them, a copy goes to the user's folder only
+  # when something is saved next to one
   casefiles = sort!(unique!(vcat(casefiles, _webui_bundled_scf_options(application_root))); by = lowercase)
   bundled_case_directory = _webui_data_dir(application_root, "mpower")
   effective_case_directory = case_directory === nothing ? bundled_case_directory : String(case_directory)
@@ -1782,6 +1794,7 @@ function render_case_page(;
   case_directory::Union{Nothing,AbstractString} = nothing,
   operation_log::AbstractString = webui_operation_log_path(output_root),
   error_message = nothing,
+  config_value_notices::AbstractVector{<:AbstractString} = String[],
   application_root::AbstractString = _webui_application_root(),
   selected_casefile::AbstractString = "",
   selected_config_file::AbstractString = "",
@@ -1868,7 +1881,7 @@ $(isempty(strip(effective_case_value)) ? "" : _webui_tap_exclusion_fieldset(_web
 </form>
 """
   content = """
-$(_webui_feedback_modal_html([error_html, import_html]))<p class=\"lede\">Choose, import, export, and configure grid cases. Runs start on the <a href=\"/powerflow$(isempty(strip(effective_case_value)) ? "" : "?casefile=" * _webui_urlencode(effective_case_value))\">Runs page</a>.</p>
+$(_webui_feedback_modal_html([error_html, _webui_config_value_notice_html(config_value_notices), import_html]))<p class=\"lede\">Choose, import, export, and configure grid cases. Runs start on the <a href=\"/powerflow$(isempty(strip(effective_case_value)) ? "" : "?casefile=" * _webui_urlencode(effective_case_value))\">Runs page</a>.</p>
 $(import_form)
 $(case_form)
 $(options_form)
@@ -2396,6 +2409,7 @@ function render_settings_page(;
   case_directory::Union{Nothing,AbstractString} = nothing,
   operation_log::AbstractString = webui_operation_log_path(output_root),
   error_message = nothing,
+  config_value_notices::AbstractVector{<:AbstractString} = String[],
   application_root::AbstractString = _webui_application_root(),
   selected_casefile::AbstractString = "",
   selected_config_file::AbstractString = "",
@@ -2447,7 +2461,7 @@ function render_settings_page(;
     "<p class=\"case-settings-switch\">This case has $(join(case_levels, ", and ")); the form shows the configuration file's values. <a href=\"/powerflow/settings$(case_query)&amp;case_settings=1\">Show the case settings</a></p>"
   end
   content = """
-$(_webui_feedback_modal_html([error_html, save_html, ctx.profile_notice, ctx.case_file_notice]))<p class=\"lede\">Solver, output, and expert options. $(show_case_profile ? "Values show what a run of" : "Values show the configuration file for") <code>$(case_display)</code>$(show_case_profile ? " will use (case settings over the configuration file)" : "") (<a href=\"/powerflow/case$(case_query)\">change on the Case page</a>).</p>
+$(_webui_feedback_modal_html([error_html, _webui_config_value_notice_html(config_value_notices), save_html, ctx.profile_notice, ctx.case_file_notice]))<p class=\"lede\">Solver, output, and expert options. $(show_case_profile ? "Values show what a run of" : "Values show the configuration file for") <code>$(case_display)</code>$(show_case_profile ? " will use (case settings over the configuration file)" : "") (<a href=\"/powerflow/case$(case_query)\">change on the Case page</a>).</p>
 $(profile_switch)
 <form id=\"settings-form\" method=\"post\" action=\"/powerflow/settings/save\" class=\"panel form-grid settings-form-card\">
 <input type=\"hidden\" name=\"casefile\" value=\"$(_webui_escape(ctx.effective_case_value))\">
@@ -2473,6 +2487,7 @@ function render_powerflow_form(;
   case_directory::Union{Nothing,AbstractString} = nothing,
   operation_log::AbstractString = webui_operation_log_path(output_root),
   error_message = nothing,
+  config_value_notices::AbstractVector{<:AbstractString} = String[],
   application_root::AbstractString = _webui_application_root(),
   selected_casefile::AbstractString = "",
   selected_config_file::AbstractString = "",
@@ -2557,7 +2572,7 @@ function render_powerflow_form(;
   info_menu = _webui_powerflow_info_menu(; output_root, config_file = config_default, case_directory = effective_case_directory, operation_log)
   notice_html = _webui_config_notice_html(config_notice)
   form = """
-$(_webui_feedback_modal_html([error_html, import_html]))$(_webui_active_run_banner(active_run))$(notice_html)<p class=\"lede\">Run a local grid case: power flow, N-1, short circuit, or state estimation.</p>
+$(_webui_feedback_modal_html([error_html, _webui_config_value_notice_html(config_value_notices), import_html]))$(_webui_active_run_banner(active_run))$(notice_html)<p class=\"lede\">Run a local grid case: power flow, N-1, short circuit, or state estimation.</p>
 <form id=\"powerflow-run-form\" data-powerflow-form method=\"post\" action=\"/powerflow/run\" class=\"panel form-grid powerflow-form-card\">
 $(config_control)
 <label class="span-2">$(_webui_field_label("casefile", "Case file"))<input type="hidden" name="casefile" value="$(_webui_escape(effective_case_value))"><span class="selected-case-display"><code>$(isempty(strip(effective_case_value)) ? "no case selected" : _webui_escape(effective_case_value))</code> <a class="case-page-link" href="/powerflow/case$(isempty(strip(effective_case_value)) ? "" : "?casefile=" * _webui_urlencode(effective_case_value))">change on the Case page</a></span><small class="field-hint">Choosing, importing, exporting, and configuring cases moved to the Case page; this run uses the case named here with its saved case options.</small></label>
@@ -5627,7 +5642,7 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
     )
   end
   if !isempty(set_info)
-    dl = isempty(selected_measurement) ? "" : string("<p><a class=\"button\" href=\"/stateestimation/measurements/download?file=$(_webui_urlencode(selected_measurement))\">Download measurement file</a> ", _webui_measurement_delete_form_html(selected_case, selected_measurement), "</p>")
+    dl = isempty(selected_measurement) ? "" : string("<p><a class=\"button\" href=\"/stateestimation/measurements/download?file=$(_webui_urlencode(selected_measurement))&case=$(_webui_urlencode(selected_case))\">Download measurement file</a> ", _webui_measurement_delete_form_html(selected_case, selected_measurement), "</p>")
     # generator v2 provenance summary (truth source, flow ends, passive
     # handling), rendered compactly above the taps table
     prov_html = isempty(set_provenance) ? "" : string("<ul class=\"set-provenance\">", join(("<li><code>$(esc(l))</code></li>" for l in set_provenance), ""), "</ul>")
@@ -5645,7 +5660,7 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
       info_html = string("<section class=\"panel measurement-set-info\"><h2>Measurement set info</h2>", bind_html, counts_html, "<ul>", join(("<li><code>$(esc(l))</code></li>" for l in set_info), ""), "</ul>$(dl)$(table_editor_html)$(editor_html)</section>")
     end
   elseif !isempty(selected_measurement)
-    info_html = "<section class=\"panel measurement-set-info\">$(bind_html)$(counts_html)<p><a class=\"button\" href=\"/stateestimation/measurements/download?file=$(_webui_urlencode(selected_measurement))\">Download measurement file</a> $(_webui_measurement_delete_form_html(selected_case, selected_measurement))</p>$(table_editor_html)$(editor_html)</section>"
+    info_html = "<section class=\"panel measurement-set-info\">$(bind_html)$(counts_html)<p><a class=\"button\" href=\"/stateestimation/measurements/download?file=$(_webui_urlencode(selected_measurement))&case=$(_webui_urlencode(selected_case))\">Download measurement file</a> $(_webui_measurement_delete_form_html(selected_case, selected_measurement))</p>$(table_editor_html)$(editor_html)</section>"
   end
   # the SE section shares the page's case selection, so
   # the old per-page case selector is gone; what remains of it is the

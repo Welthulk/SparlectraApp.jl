@@ -227,8 +227,12 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
   renderer === nothing && return _webui_html(string("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Line diagram</title><link rel=\"stylesheet\" href=\"/static/sparlectra.css\"></head><body>", _webui_line_diagram_info_html(open = true), "</body></html>"))
   output_dir = ""
   base_query = ""
+  searched = String[]
   if isempty(run_id)
-    case_path = _webui_resolve_case_profile_source(String(get(query, "casefile", "")); case_directory = case_directory)
+    # the user's case folder, the scratch space, then the shipped cases
+    # (read in place); the message names every place searched
+    located, searched = _webui_locate_case(String(get(query, "casefile", "")), case_directory)
+    case_path = something(located, "")
     base_query = string("<input type=\"hidden\" name=\"casefile\" value=\"", _webui_escape(String(get(query, "casefile", ""))), "\">")
   else
     job = get_webui_powerflow_job(run_id)
@@ -238,7 +242,7 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
     output_dir = text(get(job, "output_dir", nothing))
   end
   message(msg) = _webui_html(string("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Line diagram</title></head><body style=\"font-family:sans-serif\"><p>", _webui_escape(msg), "</p></body></html>"); status = 404)
-  (isempty(case_path) || !(isfile(case_path) || isdir(case_path))) && return message("Case not found: $(case_path)")
+  (isempty(case_path) || !(isfile(case_path) || isdir(case_path))) && return message(isempty(run_id) ? _webui_case_not_found_message(String(get(query, "casefile", "")), searched) : "Case not found: $(case_path)")
   net = _webui_layout_net(case_path, config_file)
   net.layout === nothing && return message("The case $(basename(case_path)) has no diagram layout. A CGMES delivery with a DL profile or an SCF file with a sparlectra.layout block has one; an SCF file written by another program has none.")
   diagram = something(tryparse(Int, String(get(query, "diagram", "1"))), 1)

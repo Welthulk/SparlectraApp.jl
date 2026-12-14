@@ -81,16 +81,26 @@ default_webui_config_path(output_root::AbstractString = default_webui_output_roo
 """
     default_webui_case_cache_dir(output_root = default_webui_output_root()) -> String
 
-Return the user-writable case folder of the Web UI. With the default output
-root it is `SparlectraAdapters.large_cases_dir()` (a scratch space, moved by
-`SPARLECTRA_LARGE_CASES_DIR`), the folder `ensure_casefile` and the test
-suites use as well, so a case fetched once is there for all of them. An own
-output root keeps its cases in `data/mpower` of its parent folder, beside
-its other side folders.
+Return the user's case folder of the Web UI: `data/mpower` in the parent
+folder of the output root, beside its other side folders
+(`~/.local/state/sparlectra/webui/data/mpower` on Linux with the default
+output root, the case folder of 1.x as well). Uploads, saved copies, case
+settings and measurement sets go here. A bare case name is looked up here
+first, then (with the default output root) in the scratch space
+`SparlectraAdapters.large_cases_dir()`, where downloaded and large cases
+go, then among the shipped cases, read in place (`_webui_locate_case`).
 """
 function default_webui_case_cache_dir(output_root::AbstractString = default_webui_output_root())::String
-  normpath(abspath(output_root)) == normpath(abspath(default_webui_output_root())) && return SparlectraAdapters.large_cases_dir()
   return joinpath(dirname(abspath(output_root)), "data", "mpower")
+end
+
+# Where the Web UI puts a downloaded case (a MATPOWER case by name, an
+# ENTSO-E CGMES test configuration): the scratch space for the default case
+# folder, so the download is shared with ensure_casefile and the test
+# suites; an own case folder keeps its downloads.
+function _webui_download_dir(case_directory::AbstractString)::String
+  normpath(abspath(String(case_directory))) == normpath(abspath(default_webui_case_cache_dir())) && return SparlectraAdapters.large_cases_dir()
+  return String(case_directory)
 end
 
 """Return the Web UI operation-log path beneath the user application root."""
@@ -886,11 +896,19 @@ function _provision_webui_runtime!(root::AbstractString, config_file::Union{Noth
   return (config_file = configuration, case_directory, operation_log, template_followed)
 end
 
+# The configuration error the pages show, or nothing. The file is read with
+# the value fallback the requests use: a key whose value is not valid falls
+# back to its default and is named by config_value_notices (printed at start
+# and shown on the pages); only a file that does not load at all is an error.
 function _webui_validate_startup_config(configuration::AbstractString)
   try
-    load_sparlectra_config(configuration; reload = true)
+    with_config_value_fallback(() -> load_sparlectra_config(configuration; reload = true))
     return nothing
   catch err
+    # the expected failures: a file that is not valid YAML, an unreadable
+    # file, a fault that is not one of a single key (a value check or a
+    # failed conversion of a value)
+    (_webui_config_read_failure(err) || err isa Union{InexactError,MethodError}) || rethrow()
     return "Configuration error in $(configuration): $(sprint(showerror, err))"
   end
 end
@@ -999,7 +1017,11 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   host_string = connection.bind_address
   port = connection.port
   _webui_startup_log(_lifecycle_io, "webui_start_requested"; operation_log = paths.operation_log, host = host_string, port = Int(port), mode = string(connection.mode))
-  _webui_startup_log(_lifecycle_io, "webui_config_loaded"; operation_log = paths.operation_log, status = config_error === nothing ? "loaded" : "error_visible", config_file = paths.config_file, message = config_error)
+  # keys of the file whose values fell back to their defaults (named on the
+  # pages as well, see _webui_config_value_notices)
+  value_notices = config_error === nothing ? config_value_notices(paths.config_file) : String[]
+  config_status = config_error !== nothing ? "error_visible" : isempty(value_notices) ? "loaded" : "loaded_with_notices"
+  _webui_startup_log(_lifecycle_io, "webui_config_loaded"; operation_log = paths.operation_log, status = config_status, config_file = paths.config_file, message = config_error !== nothing ? config_error : isempty(value_notices) ? nothing : join(value_notices, "\n"))
   recovery = refresh_powerflow_run_registry!(root)
   _webui_startup_log(_lifecycle_io, "webui_routes_registered"; operation_log = paths.operation_log, status = "registered")
   record_webui_operation!(paths.operation_log, "webui_start"; route = "/powerflow", method = "START", status = "started", user_action = false, output_root = root, config_file = paths.config_file, case_cache_dir = paths.case_directory, operation_log = paths.operation_log)
@@ -1043,10 +1065,16 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   # (ArgumentError from mv or cp) and a damaged hash list: none of them may
   # stop the start, each is named in the log. Any other error closes the
   # port again and is reported as a failed start.
+  # Both folders searched before the shipped cases are refreshed: the user's
+  # case folder and the scratch space, where earlier versions copied shipped
+  # cases on first use (an outdated copy there would hide the shipped one).
+  # Only existing copies are touched; nothing is seeded into a folder.
   refreshed = NamedTuple{(:file, :kept_as),Tuple{String,String}}[]
   if _refresh_shipped_cases
     try
-      refreshed = _webui_refresh_shipped_copies!(_webui_application_root(), paths.case_directory, paths.operation_log)
+      for dir in _webui_case_search_dirs(paths.case_directory)
+        append!(refreshed, _webui_refresh_shipped_copies!(_webui_application_root(), dir, paths.operation_log))
+      end
     catch err
       if _webui_expected_copy_failure(err) || err isa _WebUIShippedHashesDamaged
         @warn "Could not refresh the shipped case files in $(paths.case_directory)" exception = err
@@ -1121,6 +1149,9 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   connection.mode === :direct && @warn "Sparlectra Web UI direct mode: the server listens on $(host_string):$(port) and the traffic is not encrypted (plain HTTP). Runs, case files and Stop Web UI are reachable for everyone who has the access token; use this mode only in a network you trust, or use the SSH tunnel mode (webui.remote_mode: ssh)."
   _webui_lifecycle_println(runtime, "Stop: use Stop Web UI in the browser, close(server), or Ctrl+C here.")
   _webui_lifecycle_println(runtime, "Operation log: ", paths.operation_log)
+  for n in value_notices
+    _webui_lifecycle_println(runtime, "Configuration notice: ", n)
+  end
   for r in refreshed
     _webui_lifecycle_println(runtime, "Shipped case file updated: ", r.file, " (earlier copy kept as ", r.kept_as, ")")
   end

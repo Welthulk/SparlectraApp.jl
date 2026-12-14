@@ -126,9 +126,13 @@ function handle_powerflow_case_download(query::AbstractDict; output_root::Abstra
   catch
     normpath(x)
   end
-  path = isabspath(requested) ? resolve(requested) : resolve(joinpath(directory, requested))
-  root = string(resolve(directory), Base.Filesystem.path_separator)
-  startswith(string(path, Base.Filesystem.path_separator), root) || return back("Invalid case name for the download.")
+  # a bare name is looked up as every case is: the user's folder, the
+  # scratch space, the shipped cases; the file served must lie in one of them
+  located, searched = isabspath(requested) ? (resolve(requested), String[]) : _webui_locate_case(requested, directory; application_root)
+  located === nothing && return back(_webui_case_not_found_message(requested, searched))
+  path = resolve(located)
+  roots = vcat(_webui_case_search_dirs(directory), _webui_shipped_case_dirs(application_root))
+  any(r -> startswith(string(path, Base.Filesystem.path_separator), string(resolve(r), Base.Filesystem.path_separator)), roots) || return back("Invalid case name for the download.")
   isdir(path) && return back("'$(requested)' is a delivery directory, not a single file.")
   isfile(path) || return back("File not found in the case directory: $(requested)")
   # the content type only steers the browser's preview; the disposition is
@@ -467,7 +471,7 @@ function handle_powerflow_case_resolve(form::AbstractDict; output_root::Abstract
       # "cgmes:<alias>": fetch an ENTSO-E CGMES test configuration and pack
       # it (base case plus boundary) as a single ZIP into the case cache.
       alias = strip(manual_value[7:end])
-      resolved_path = CGMESImporter.fetchCGMESTestSet(alias; outdir = directory)
+      resolved_path = CGMESImporter.fetchCGMESTestSet(alias; outdir = _webui_download_dir(directory))
       resolved_name = basename(resolved_path)
     else
       # A bare name: a bundled case first (the shipped SCF and PGM files and
@@ -478,16 +482,20 @@ function handle_powerflow_case_resolve(form::AbstractDict; output_root::Abstract
       # the case directory still wins. Anything else that is neither a file
       # there nor a MATPOWER name (.m, .jl) gets the list of accepted forms
       # instead of the extension error of the MATPOWER download.
-      staged = _webui_stage_bundled_case!(application_root, directory, manual_value)
+      # A case found in the user's folder, the scratch space or among the
+      # shipped cases (read in place, a CGMES demo delivery packed into the
+      # user's folder) is taken as it is. Downloads go to the scratch space
+      # (an own case folder keeps them).
+      located, _ = _webui_locate_case(manual_value, directory; application_root)
       loose_alias = _webui_loose_cgmes_alias(manual_value)
-      local_file = isfile(joinpath(directory, manual_value)) || isfile(manual_value)
+      local_file = isfile(manual_value)
       matpower_name = endswith(lowercase(manual_value), ".m") || endswith(lowercase(manual_value), ".jl")
-      if staged !== nothing
-        resolved_name = basename(staged)
+      if located !== nothing
+        resolved_name = basename(located)
       elseif loose_alias !== nothing && !local_file
-        resolved_name = basename(CGMESImporter.fetchCGMESTestSet(loose_alias; outdir = directory))
+        resolved_name = basename(CGMESImporter.fetchCGMESTestSet(loose_alias; outdir = _webui_download_dir(directory)))
       elseif local_file || matpower_name
-        resolved_path = ensure_casefile(manual_value; outdir = directory)
+        resolved_path = ensure_casefile(manual_value; outdir = _webui_download_dir(directory))
         resolved_name = basename(resolved_path)
       else
         error(_webui_case_resolve_accepted_message(manual_value))
@@ -569,8 +577,11 @@ function handle_powerflow_export_scf(form::AbstractDict; output_root::AbstractSt
   done(msg, file) = _webui_redirect("/powerflow/case?import_message=$(_webui_urlencode(msg))&download=$(_webui_urlencode(file))")
   isempty(requested) && return back("Select a case before exporting it as an SCF case file.")
   (basename(requested) == requested && !occursin(r"[\\/]", requested)) || return back("Invalid case name for the SCF export.")
-  case_path = normpath(joinpath(directory, requested))
-  isfile(case_path) || return back("Case file not found in the case directory: $(requested)")
+  # read where it is found (user's folder, scratch space, shipped cases); the
+  # result is written into the user's case folder
+  located, searched = _webui_locate_case(requested, directory; application_root)
+  (located !== nothing && isfile(located)) || return back(_webui_case_not_found_message(requested, searched))
+  case_path = located
   # The strict variant writes the plain power-grid-model dataset (no
   # namespaced block), for handing the case to a PGM-only consumer. It gets
   # its own file name so the two never overwrite each other.
@@ -684,8 +695,11 @@ function handle_powerflow_case_save_as(form::AbstractDict; output_root::Abstract
   back(msg) = _webui_redirect("/powerflow/case?casefile=$(_webui_urlencode(requested))&import_message=$(_webui_urlencode(msg))")
   isempty(requested) && return back("Select a case before saving it under a new name.")
   (basename(requested) == requested && !occursin(r"[\\/]", requested)) || return back("Invalid case name.")
-  case_path = normpath(joinpath(directory, requested))
-  isfile(case_path) || return back("Case file not found in the case directory: $(requested)")
+  # read where it is found (user's folder, scratch space, shipped cases); the
+  # result is written into the user's case folder
+  located, searched = _webui_locate_case(requested, directory; application_root)
+  (located !== nothing && isfile(located)) || return back(_webui_case_not_found_message(requested, searched))
+  case_path = located
 
   new_name = strip(String(something(_webui_form_value(form, "save_as_name", ""), "")))
   overwrite = String(_webui_form_value(form, "save_as_overwrite", "false")) in ("true", "on", "1")
@@ -758,25 +772,28 @@ function handle_powerflow_case_save_as(form::AbstractDict; output_root::Abstract
     # to the new case name (same binding convention _webui_se_form_state
     # uses: the in-file `# case:` comment decides, the <case>.measurements.csv
     # stem only fills in for older files that carry no such comment).
-    directory_measurements = _webui_measurement_options_in_directory(directory)
+    # the sets lie next to the case where it was found (a shipped case: in
+    # the package); the copies go into the user's case folder
+    source_dir = dirname(case_path)
+    directory_measurements = _webui_measurement_options_in_directory(source_dir)
     source_stem = first(splitext(requested))
     meas_case = Dict{String,String}()
     for name in directory_measurements
-      bound = _webui_measurement_set_case(joinpath(directory, name))
+      bound = _webui_measurement_set_case(joinpath(source_dir, name))
       if isempty(bound) && endswith(name, ".measurements.csv") && String(name[1:(end-length(".measurements.csv"))]) == source_stem
         bound = requested
       end
       isempty(bound) || (meas_case[name] = bound)
     end
     bound_sets = [name for name in directory_measurements if get(meas_case, name, "") == requested]
-    for name in filter(n -> _is_measurement_csv_v1(joinpath(directory, n)), bound_sets)
+    for name in filter(n -> _is_measurement_csv_v1(joinpath(source_dir, n)), bound_sets)
       name in skipped_v1 || push!(skipped_v1, name)
     end
     filter!(n -> !(n in skipped_v1), bound_sets)
     new_case_header = "# case: $(string(new_name, ".scf.json"))"
     for (i, name) in enumerate(bound_sets)
       target_name = i == 1 ? string(new_name, ".measurements.csv") : string(new_name, "_", first(splitext(name)), ".measurements.csv")
-      lines = readlines(joinpath(directory, name))
+      lines = readlines(joinpath(source_dir, name))
       rewritten = false
       for j in eachindex(lines)
         if !startswith(lines[j], "#")
@@ -825,13 +842,16 @@ function handle_powerflow_case_settings_reset(form::AbstractDict; output_root::A
   end
   case_config = _webui_case_settings_path(output_root, requested; case_directory = directory)
   legacy = _webui_legacy_case_settings_path(output_root, requested; case_directory = directory)
+  # the settings a shipped case brings stay in the package (read only); only
+  # files of the user's folder or the scratch space are deleted
+  deletable(p) = isfile(p) && !_webui_in_package_folder(p)
   removed = String[]
   try
-    if isfile(case_config)
+    if deletable(case_config)
       rm(case_config; force = true)
       push!(removed, "case configuration file")
     end
-    if isfile(legacy)
+    if deletable(legacy)
       rm(legacy; force = true)
       push!(removed, "legacy sidecar")
     end
@@ -879,7 +899,8 @@ function handle_contingency_weights_upload(form::AbstractDict; output_root::Abst
   end
   isempty(requested) && return reject("no case selected")
   (basename(requested) != requested || occursin(r"[\\/]", requested)) && return reject("invalid case name")
-  isfile(joinpath(directory, requested)) || return reject("case \"$(requested)\" not found")
+  located, searched = _webui_locate_case(requested, directory; application_root)
+  located === nothing && return reject(_webui_case_not_found_message(requested, searched))
   # every uploaded file part arrives under "casefiles" regardless of the input's
   # name attribute (multipart parser); the weights file is here too
   uploads = _webui_case_import_uploads(form)
@@ -901,11 +922,13 @@ function handle_contingency_weights_upload(form::AbstractDict; output_root::Abst
     return reject(first(split(sprint(showerror, err), '\n')))
   end
   dest = try
-    _webui_case_weights_path(requested; case_directory = directory)
+    _webui_case_weights_path(requested; case_directory = directory, for_write = true)
   catch err
     return reject(first(split(sprint(showerror, err), '\n')))
   end
-  startswith(normpath(dest), normpath(directory)) || return reject("invalid destination")
+  # next to the case in the user's folder or the scratch space (a shipped
+  # case was copied into the user's folder first)
+  any(d -> startswith(normpath(dest), d), _webui_case_search_dirs(directory)) || return reject("invalid destination")
   replaced = isfile(dest)
   # atomic replace (unlike case import, which rejects an existing file)
   temp = tempname(dirname(dest))
@@ -932,7 +955,7 @@ CGMES/DTF through this MATPOWER import) falls back to the raw-CSV editor.
 """
 function handle_contingency_weights_page(query::AbstractDict; output_root::AbstractString = default_webui_output_root(), application_root::AbstractString = _webui_application_root(), case_directory::Union{Nothing,AbstractString} = nothing, config_file::AbstractString = DEFAULT_SPARLECTRA_CONFIG_PATH, operation_log::AbstractString = output_root)::SparlectraWebUIResponse
   directory = _webui_case_directory(; case_directory = case_directory, application_root = application_root, output_root = output_root)
-  cases = _webui_casefile_options_in_directory(directory)
+  cases = _webui_casefile_options_searched(directory)
   case = strip(String(get(query, "case", "")))
   message = String(get(query, "weights_message", ""))
   filter_text = strip(String(get(query, "filter", "")))
@@ -951,7 +974,7 @@ function handle_contingency_weights_page(query::AbstractDict; output_root::Abstr
   # seed element names from the case (expensive: build the net once)
   net_error = ""
   all_elements = String[]
-  case_path = joinpath(directory, case)
+  case_path = something(first(_webui_locate_case(case, directory; application_root)), joinpath(directory, case))
   if isfile(case_path)
     try
       config = load_sparlectra_config(config_file; reload = true)
@@ -1000,11 +1023,13 @@ function handle_contingency_weights_save(form::AbstractDict; output_root::Abstra
   isempty(requested) && return reject("no case selected")
   (basename(requested) != requested || occursin(r"[\\/]", requested)) && return reject("invalid case name")
   dest = try
-    _webui_case_weights_path(requested; case_directory = directory)
+    _webui_case_weights_path(requested; case_directory = directory, for_write = true)
   catch err
     return reject(first(split(sprint(showerror, err), '\n')))
   end
-  startswith(normpath(dest), normpath(directory)) || return reject("invalid destination")
+  # next to the case in the user's folder or the scratch space (a shipped
+  # case was copied into the user's folder first)
+  any(d -> startswith(normpath(dest), d), _webui_case_search_dirs(directory)) || return reject("invalid destination")
   raw = _webui_form_value(form, "weights_text", nothing)
   text = if raw !== nothing
     String(raw)                               # textarea form; empty means clear
@@ -1074,7 +1099,8 @@ function handle_contingency_weights_reset(form::AbstractDict; output_root::Abstr
     return _webui_weights_redirect(requested, "invalid case name")
   end
   wf = _webui_case_weights_path(requested; case_directory = directory)
-  if !isfile(wf)
+  # the weights a shipped case brings stay in the package (read only)
+  if !isfile(wf) || _webui_in_package_folder(wf)
     record_webui_operation!(operation_log, "contingency_weights_reset_noop"; route = route, method = "POST", user_action = true, casefile = requested, status = "no_file")
     return _webui_weights_redirect(requested, "No weight file to delete for '$(requested)'.")
   end
@@ -1178,7 +1204,7 @@ end
 # cannot be read (the page then shows neither, as before 0.40.0)
 function _webui_load_case_scenarios(case::AbstractString, directory::AbstractString)
   _webui_scenarios_case_ok(case) || return nothing
-  case_path = joinpath(directory, case)
+  case_path = something(first(_webui_locate_case(case, directory)), joinpath(directory, case))
   isfile(case_path) || return nothing
   return try
     c = read_scf_json(case_path)
@@ -1221,7 +1247,7 @@ under a new name); without it the form starts a new scenario.
 """
 function handle_scenarios_page(query::AbstractDict; output_root::AbstractString = default_webui_output_root(), application_root::AbstractString = _webui_application_root(), case_directory::Union{Nothing,AbstractString} = nothing, config_file::AbstractString = DEFAULT_SPARLECTRA_CONFIG_PATH, operation_log::AbstractString = output_root)::SparlectraWebUIResponse
   directory = _webui_case_directory(; case_directory = case_directory, application_root = application_root, output_root = output_root)
-  scf_cases = [c for c in _webui_casefile_options_in_directory(directory) if endswith(lowercase(c), ".scf.json")]
+  scf_cases = [c for c in _webui_casefile_options_searched(directory) if endswith(lowercase(c), ".scf.json")]
   case = strip(String(get(query, "case", "")))
   message = String(get(query, "scenario_message", ""))
   _webui_log_route!(operation_log, "scenarios_opened", "GET", "/powerflow/scenarios"; case = case)
@@ -1229,8 +1255,8 @@ function handle_scenarios_page(query::AbstractDict; output_root::AbstractString 
     note = isempty(case) ? message : "Scenarios need an SCF case (.scf.json); export this case as SCF first."
     return _webui_html(render_scenarios_editor(; case = "", cases = scf_cases, message = note))
   end
-  case_path = joinpath(directory, case)
-  isfile(case_path) || return _webui_html(render_scenarios_editor(; case = "", cases = scf_cases, message = "case file not found: $(case)"))
+  case_path, searched = _webui_locate_case(case, directory; application_root)
+  case_path === nothing && return _webui_html(render_scenarios_editor(; case = "", cases = scf_cases, message = _webui_case_not_found_message(case, searched)))
   scfcase, set, opts = try
     c = read_scf_json(case_path)
     s = scf_case_scenarios(c)
@@ -1269,7 +1295,7 @@ to the form; on success it redirects with a message.
 """
 function handle_scenarios_save(form::AbstractDict; output_root::AbstractString = default_webui_output_root(), application_root::AbstractString = _webui_application_root(), case_directory::Union{Nothing,AbstractString} = nothing, config_file::AbstractString = DEFAULT_SPARLECTRA_CONFIG_PATH, operation_log::AbstractString = output_root)::SparlectraWebUIResponse
   directory = _webui_case_directory(; case_directory = case_directory, application_root = application_root, output_root = output_root)
-  scf_cases = [c for c in _webui_casefile_options_in_directory(directory) if endswith(lowercase(c), ".scf.json")]
+  scf_cases = [c for c in _webui_casefile_options_searched(directory) if endswith(lowercase(c), ".scf.json")]
   case = strip(String(something(_webui_form_value(form, "casefile", ""), "")))
   original_name = strip(String(something(_webui_form_value(form, "original_name", ""), "")))
   route = "/powerflow/scenarios/save"
@@ -1277,7 +1303,9 @@ function handle_scenarios_save(form::AbstractDict; output_root::AbstractString =
     record_webui_operation!(operation_log, "scenarios_save_failed"; route = route, method = "POST", user_action = true, casefile = case, message = "invalid case name")
     return _webui_scenarios_redirect(case, "invalid case name")
   end
-  case_path = joinpath(directory, case)
+  # the scenarios are written into the case file: a shipped case is copied
+  # into the user's case folder first
+  case_path = _webui_resolve_case_profile_source(case; case_directory = directory, application_root, for_write = true)
   isfile(case_path) || return _webui_scenarios_redirect(case, "case file not found")
   scenario, form_error = try
     (_webui_scenario_from_form(form), "")
@@ -1337,7 +1365,9 @@ function handle_scenarios_delete(form::AbstractDict; output_root::AbstractString
   name = strip(String(something(_webui_form_value(form, "scenario", ""), "")))
   route = "/powerflow/scenarios/delete"
   _webui_scenarios_case_ok(case) || return _webui_scenarios_redirect(case, "invalid case name")
-  case_path = joinpath(directory, case)
+  # the scenarios are written into the case file: a shipped case is copied
+  # into the user's case folder first
+  case_path = _webui_resolve_case_profile_source(case; case_directory = directory, application_root, for_write = true)
   isfile(case_path) || return _webui_scenarios_redirect(case, "case file not found")
   # lost-update guard, like the save handler
   submitted_digest = strip(String(something(_webui_form_value(form, "file_digest", ""), "")))
@@ -1655,11 +1685,14 @@ function _webui_is_packaged_template(config_file::AbstractString)::Bool
   return normpath(abspath(String(config_file))) == normpath(abspath(DEFAULT_SPARLECTRA_CONFIG_PATH))
 end
 
-# The package folders the Web UI reads from (the library and the application);
-# a configuration file in one of them is a template, never written in place.
+# The package folders the Web UI reads from (the library, the adapters with
+# their shipped cases, and the application); a file in one of them (a
+# configuration template, a shipped case) is never written in place. The
+# adapters are a folder of their own in an installation, inside the library
+# checkout only in development.
 function _webui_in_package_folder(path::AbstractString)::Bool
   file = normpath(abspath(String(path)))
-  for root in (SPARLECTRA_ROOT, pkgdir(@__MODULE__))
+  for root in (SPARLECTRA_ROOT, pkgdir(SparlectraAdapters), pkgdir(@__MODULE__))
     root === nothing && continue
     prefix = string(rstrip(normpath(abspath(root)), ('/', '\\')), Base.Filesystem.path_separator)
     startswith(file, prefix) && return true
@@ -1823,8 +1856,11 @@ function handle_settings_save(form::AbstractDict; output_root::AbstractString = 
   isempty(chosen_set) || (form_updates["measurement_file"] = basename(chosen_set))
   if target == "this_case"
     isempty(case) && return back(return_to == "case" ? "Select a case before saving case options." : "Select a case first (Case page), or save to the configuration file.")
-    source = isabspath(case) ? normpath(case) : _webui_resolve_case_profile_source(case; case_directory = directory)
-    (isempty(source) || !(isfile(source) || isdir(source))) && return back("Case '$(case)' was not found in the case directory; resolve it first.")
+    # the case file is written next to the case: a shipped case is copied
+    # into the user's case folder first, the package stays read only
+    source = isabspath(case) ? normpath(case) : _webui_resolve_case_profile_source(case; case_directory = directory, application_root, for_write = true)
+    (isempty(source) || !(isfile(source) || isdir(source))) && return back(_webui_case_not_found_message(case, last(_webui_locate_case(case, directory; application_root))))
+    _webui_in_package_folder(source) && return back("Case '$(case)' is a file of an installed package (read only); save it under a new name on the Case page and set its options there.")
     # the page posts every field it renders; only a value that differs
     # from what the key inherits is a decision (L20: an unchanged save
     # wrote about 90 keys into the case file and pinned them). A field at
@@ -1932,15 +1968,13 @@ function handle_powerflow_run(form::AbstractDict; default_output_root::AbstractS
   package_case_directory = _webui_data_dir(application_root, "mpower")
   requested_case = String(request["casefile"])
   if !isabspath(requested_case) && !occursin('/', requested_case) && !occursin('\\', requested_case)
-    cached_case = case_directory === nothing ? "" : joinpath(case_directory, requested_case)
-    if isfile(cached_case)
-      request["casefile"] = cached_case
-    else
-      # bundled sources (data/mpower, and data/scf with the shipped demo
-      # cases) are staged into the cache with their sidecars on first use
-      staged = _webui_stage_bundled_case!(application_root, case_directory, requested_case)
-      staged === nothing || (request["casefile"] = staged)
-    end
+    # the user's case folder, the scratch space, then the shipped cases, read
+    # where the package ships them (with their configuration file and
+    # measurement sets next to them); nothing is copied for a run. A name
+    # found nowhere goes on to the service, which downloads a MATPOWER case
+    # by name or names the case as missing.
+    located, _ = _webui_locate_case(requested_case, case_directory; application_root)
+    located === nothing || (request["casefile"] = located)
   end
   effective_case_directory = case_directory === nothing ? package_case_directory : String(case_directory)
   event_callback = (event; fields...) -> record_webui_operation!(operation_log, event; route = "/powerflow/run", method = "POST", user_action = false, fields...)
@@ -2126,8 +2160,12 @@ function _validate_powerflow_config_editor_text!(config_text::AbstractString)::D
       throw(ArgumentError("Duplicate YAML key(s) detected: $(join(duplicates, ", ")). Save refused."))
     end
     load_yaml_dict(path)
-    _load_and_validate_config(DEFAULT_SPARLECTRA_CONFIG_PATH, path; cli_overrides = Dict{String,Any}(), overrides = Dict{String,Any}())
-    load_sparlectra_config(path; reload = true)
+    # strict values: the text being edited is refused with the key named, it
+    # never falls back to a default (the requests run with the fallback)
+    with_config_value_fallback(; enabled = false) do
+      _load_and_validate_config(DEFAULT_SPARLECTRA_CONFIG_PATH, path; cli_overrides = Dict{String,Any}(), overrides = Dict{String,Any}())
+      load_sparlectra_config(path; reload = true)
+    end
     return load_yaml_dict(path)
   end
 end
@@ -2161,8 +2199,10 @@ function handle_powerflow_config_editor_save(form::AbstractDict; operation_log::
     write(tmp_path, _yaml_dict_text(parsed))
     # strict: a typo in the text being edited is rejected here, before the
     # file is written; a stored file loads with unknown keys warned and dropped
-    _load_and_validate_config(DEFAULT_SPARLECTRA_CONFIG_PATH, tmp_path; cli_overrides = Dict{String,Any}(), overrides = Dict{String,Any}(), strict_keys = true)
-    load_sparlectra_config(tmp_path; reload = true)
+    with_config_value_fallback(; enabled = false) do
+      _load_and_validate_config(DEFAULT_SPARLECTRA_CONFIG_PATH, tmp_path; cli_overrides = Dict{String,Any}(), overrides = Dict{String,Any}(), strict_keys = true)
+      load_sparlectra_config(tmp_path; reload = true)
+    end
     # the keys whose values the editor changed are the user's from now on
     # (the template follow-up at start leaves them alone)
     before_flat = isfile(config_file) ? (try _flatten_config_values!(Dict{String,Any}(), load_yaml_dict(config_file), "") catch; Dict{String,Any}() end) : Dict{String,Any}()
@@ -2284,6 +2324,12 @@ function handle_powerflow_case_settings_save(run_id::AbstractString, form::Abstr
   end
   isempty(settings) && return _webui_html(render_webui_error(400, "No Web UI settings were recorded for this run."); status = 400)
   case_settings_source = !isempty(runtime_casefile_path) ? runtime_casefile_path : runtime_casefile
+  # a run of a shipped case read it from the package; its settings go next
+  # to a copy in the user's case folder, the package stays read only
+  if isfile(case_settings_source) && _webui_in_package_folder(case_settings_source)
+    user_dir = _webui_case_directory(; application_root = _webui_application_root(), output_root = output_root)
+    case_settings_source = _webui_resolve_case_profile_source(basename(case_settings_source); case_directory = user_dir, for_write = true)
+  end
   key = _webui_normalized_case_key(case_settings_source)
   path = try
     _webui_case_settings_path(output_root, case_settings_source)
@@ -2713,10 +2759,16 @@ redirect to the Runs page (no second rendering path).
 """
 function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, application_root::AbstractString = _webui_application_root(), case_directory = nothing, config_file::AbstractString = "", selected_fallback::AbstractString = "", use_saved_choice::Bool = true)
   directory = _webui_case_directory(; case_directory = case_directory, application_root = application_root, output_root = output_root)
-  cases = _webui_casefile_options_in_directory(directory)
+  # the selector: the cases of the user's folder and of the scratch space; a
+  # selected case that is in neither (a shipped one) is read where it is,
+  # together with its measurement sets (case_dir), and joins the list
+  cases = _webui_casefile_options_searched(directory)
   selected = String(get(query, "case", ""))
   isempty(selected) && (selected = basename(String(selected_fallback)))
-  isempty(selected) || selected in cases || (selected = "")
+  located_case = isempty(selected) ? nothing : first(_webui_locate_case(selected, directory; application_root))
+  located_case === nothing && (selected = "")
+  isempty(selected) || selected in cases || (cases = sort!(vcat(cases, selected); by = lowercase))
+  case_dir = located_case === nothing ? directory : dirname(located_case)
   measurements = _webui_measurement_options_in_directory(directory)
   message = String(get(query, "message", ""))
   # per-set case binding: the in-file `# case:` comment decides; the stem
@@ -2755,7 +2807,7 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   # same block.
   case_measurement_rows, case_measurement_noise, case_source = try
     if !isempty(selected) && lowercase(splitext(selected)[2]) == ".json"
-      sp = get(scf_json_parse(read(joinpath(directory, selected), String)), "sparlectra", Dict{String,Any}())
+      sp = get(scf_json_parse(read(joinpath(case_dir, selected), String)), "sparlectra", Dict{String,Any}())
       meta = sp isa AbstractDict ? get(sp, "meta", nothing) : nothing
       src = meta isa AbstractDict ? get(meta, "source_reference", "") : ""
       src = src isa AbstractString ? String(src) : ""
@@ -2781,7 +2833,7 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   # the picker offers only the sets that belong to the selected case: a set
   # of another case can only fail the binding check of the SE service. The
   # full directory list stays for the stars of the case selector.
-  case_sets = isempty(selected) ? NamedTuple{(:name, :case, :model),Tuple{String,String,String}}[] : _webui_measurement_sets_for_case(directory, selected; also_bound_to = [case_source])
+  case_sets = isempty(selected) ? NamedTuple{(:name, :case, :model),Tuple{String,String,String}}[] : _webui_measurement_sets_for_case(case_dir, selected; also_bound_to = [case_source])
   measurements = [s.name for s in case_sets]
   # sets without a `# case:` line that are offered because of their name;
   # the picker labels them as such
@@ -2806,7 +2858,7 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   # among several bound sets without the convention file the NEWEST wins
   # (generated sets carry a time stamp since 0.20.0, so the last one
   # generated is the one the user means), not the alphabetically first
-  newest_bound = isempty(bound_sets) ? "" : bound_sets[argmax([mtime(joinpath(directory, name)) for name in bound_sets])]
+  newest_bound = isempty(bound_sets) ? "" : bound_sets[argmax([mtime(joinpath(case_dir, name)) for name in bound_sets])]
   selected_meas = isempty(selected) ? "" : (convention_set in bound_sets ? convention_set : newest_bound)
   # a set the user just wrote (generate, add noise) arrives as an explicit
   # query key from the redirect and outranks the convention: otherwise the
@@ -2823,7 +2875,7 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   # the value a save compares the posted choice against (L20)
   saved_meas = ""
   if !isempty(selected) && use_saved_choice
-    loaded_early = _webui_load_case_settings(output_root, joinpath(directory, selected); config_file, case_directory = directory)
+    loaded_early = _webui_load_case_settings(output_root, joinpath(case_dir, selected); config_file, case_directory = directory)
     loaded_early isa AbstractDict && (saved_meas = basename(String(get(loaded_early, "measurement_file", ""))))
   end
   if !isempty(saved_meas) && !(saved_meas in measurements)
@@ -2834,7 +2886,7 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   end
   (!isempty(saved_meas) && saved_meas in measurements) && (selected_meas = saved_meas)
   (!isempty(requested_meas) && requested_meas in measurements) && (selected_meas = requested_meas)
-  set_info = isempty(selected_meas) ? String[] : _webui_measurement_set_comments(joinpath(directory, selected_meas))
+  set_info = isempty(selected_meas) ? String[] : _webui_measurement_set_comments(joinpath(case_dir, selected_meas))
   # the case-binding comment renders as its own line, not inside the table
   set_case = isempty(selected_meas) ? "" : get(meas_case, selected_meas, "")
   set_model = isempty(selected_meas) ? "" : get(meas_model_matched, selected_meas, "")
@@ -2849,20 +2901,20 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   n_flow_choices = count(l -> startswith(l, "flow_end,"), set_info)
   n_flow_choices > 0 && push!(set_provenance, "flow-end choices documented for $(n_flow_choices) branch(es)")
   set_info = [l for l in set_info if !(startswith(l, "generator:") || startswith(l, "seed:") || startswith(l, "noise:") || startswith(l, "source:") || startswith(l, "truth:") || startswith(l, "flow_ends:") || startswith(l, "flow_end,") || startswith(l, "passive:") || startswith(l, "truth_value,"))]
-  set_counts = isempty(selected_meas) ? Tuple{String,Int}[] : _webui_measurement_set_counts(joinpath(directory, selected_meas))
+  set_counts = isempty(selected_meas) ? Tuple{String,Int}[] : _webui_measurement_set_counts(joinpath(case_dir, selected_meas))
   # a measurement CSV v1 gets the deprecation notice at the file
-  set_v1 = !isempty(selected_meas) && _webui_is_measurement_csv(joinpath(directory, selected_meas))
+  set_v1 = !isempty(selected_meas) && _webui_is_measurement_csv(joinpath(case_dir, selected_meas))
   # inline editor for small sets: the file exactly as stored, editable and
   # saved back verbatim (atomic); large files stay download-only. A
   # measurement table and a measurement CSV v1 both open here; the save
   # keeps the format of the file
   set_text = ""
   if !isempty(selected_meas)
-    p = joinpath(directory, selected_meas)
+    p = joinpath(case_dir, selected_meas)
     isfile(p) && filesize(p) <= 262_144 && _webui_is_measurement_file(p) && (set_text = read(p, String))
   end
   # structured value editor rows (voltages, flows, balances, everything)
-  set_rows = isempty(selected_meas) ? NamedTuple[] : _webui_measurement_set_rows(joinpath(directory, selected_meas))
+  set_rows = isempty(selected_meas) ? NamedTuple[] : _webui_measurement_set_rows(joinpath(case_dir, selected_meas))
   # sticky generator inputs: the generate redirect carries the submitted
   # values back as g_* query keys so the form does not snap to defaults.
   # Below the stickies, the case sidecar's form block restores what was last
@@ -2888,7 +2940,7 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   end
   se_profile = Dict{String,Any}()
   if !isempty(selected)
-    loaded = _webui_load_case_settings(output_root, joinpath(directory, selected); config_file, case_directory = directory)
+    loaded = _webui_load_case_settings(output_root, joinpath(case_dir, selected); config_file, case_directory = directory)
     loaded isa AbstractDict && (se_profile = loaded)
     for (k, v) in se_profile
       startswith(k, "_") && continue
@@ -2923,12 +2975,35 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   # picked in the list
   meas_timestamps = Dict{String,Vector{String}}()
   for name in measurements
-    ts = _webui_measurement_table_timestamps(joinpath(directory, name))
+    ts = _webui_measurement_table_timestamps(joinpath(case_dir, name))
     length(ts) > 1 && (meas_timestamps[name] = ts)
   end
   # a case file brings its measurements along; the section then offers the
   # run without any CSV in the cache
   return (sigma_levels = sigma_levels, meas_timestamps = meas_timestamps, cases = cases, measurements = measurements, case_measurement_rows = case_measurement_rows, case_measurement_noise = case_measurement_noise, selected_case = selected, selected_measurement = selected_meas, config_file = config_file, message = message, set_info = set_info, set_provenance = set_provenance, set_counts = set_counts, set_v1 = set_v1, meas_case = meas_case, meas_name_matched = meas_name_matched, meas_model_matched = meas_model_matched, starred = starred, set_case = set_case, set_model = set_model, set_text = set_text, set_rows = set_rows, gen_values = gen_values, truth_runs = truth_runs)
+end
+
+"""
+    _webui_measurement_file(name, casesel, directory; application_root, for_write = false) -> String
+
+The measurement file `name` of the SE page: first the user's case folder,
+then the folder of the selected case `casesel` (a shipped case keeps its
+measurement sets next to it in the package). For a write, a set found in a
+package folder is never changed in place: the case is staged into the case
+folder with its companions and the staged copy is returned. Returns ""
+when the file is in neither place.
+"""
+function _webui_measurement_file(name::AbstractString, casesel::AbstractString, directory::AbstractString; application_root::AbstractString = _webui_application_root(), for_write::Bool = false)::String
+  path = joinpath(directory, name)
+  isfile(path) && return path
+  isempty(casesel) && return ""
+  located, _ = _webui_locate_case(basename(casesel), directory; application_root)
+  located === nothing && return ""
+  source = joinpath(dirname(located), name)
+  isfile(source) || return ""
+  (for_write && _webui_in_package_folder(source)) || return source
+  _webui_resolve_case_profile_source(basename(casesel); case_directory = directory, application_root, for_write = true)
+  return isfile(path) ? path : ""
 end
 
 """
@@ -2951,7 +3026,7 @@ function handle_se_measurement_save(form::AbstractDict; output_root::AbstractStr
   redirectq(msg) = _webui_se_redirect(casesel, msg)
   name = basename(requested)
   (name == requested && !isempty(name) && lowercase(splitext(name)[2]) == ".csv") || return redirectq("invalid measurement file name")
-  path = joinpath(directory, name)
+  path = _webui_measurement_file(name, casesel, directory; application_root, for_write = true)
   (isfile(path) && _webui_is_measurement_file(path)) || return redirectq("measurement file not found: $(name)")
   content = replace(String(_webui_form_value(form, "content", "")), "\r\n" => "\n")
   sizeof(content) <= 2_097_152 || return redirectq("content too large for the inline editor; upload the file instead")
@@ -2995,7 +3070,7 @@ function handle_se_measurement_download(query::AbstractDict; output_root::Abstra
   isempty(requested) && return _webui_html(render_webui_error(400, "Missing file parameter."); status = 400)
   name = basename(requested)
   (name == requested && lowercase(splitext(name)[2]) == ".csv") || return _webui_html(render_webui_error(400, "Invalid measurement file name."); status = 400)
-  path = joinpath(directory, name)
+  path = _webui_measurement_file(name, String(get(query, "case", "")), directory; application_root)
   (isfile(path) && _webui_is_measurement_file(path)) || return _webui_html(render_webui_error(404, "Measurement file not found."); status = 404)
   headers = ["Content-Type" => "text/csv; charset=utf-8", "Content-Disposition" => "attachment; filename=\"$(name)\""]
   return SparlectraWebUIResponse(200, headers, read(path))
@@ -3019,7 +3094,7 @@ function handle_se_measurement_update_values(form::AbstractDict; output_root::Ab
   redirectq(msg) = _webui_se_redirect(casesel, msg)
   name = basename(requested)
   (name == requested && !isempty(name) && lowercase(splitext(name)[2]) == ".csv") || return redirectq("invalid measurement file name")
-  path = joinpath(directory, name)
+  path = _webui_measurement_file(name, casesel, directory; application_root, for_write = true)
   (isfile(path) && _webui_is_measurement_file(path)) || return redirectq("measurement file not found: $(name)")
   lines = readlines(path)
   table = isMeasurementTable(path)
@@ -3287,8 +3362,11 @@ function handle_se_generate_measurements(form::AbstractDict; output_root::Abstra
   # that wrote no file otherwise left no trace at all
   redirectq(msg) = (record_webui_operation!(operation_log, "se_measurements_rejected"; route = "/stateestimation/generate-measurements", method = "POST", user_action = true, casefile = casefile, status = "rejected", message = msg); _webui_se_redirect(casefile, msg; extra_query = gq))
   isempty(casefile) && return redirectq("no case selected")
-  case_path = joinpath(directory, basename(casefile))
-  isfile(case_path) || return redirectq("case not found: $(casefile)")
+  # the generated set is written next to the case; a shipped case is staged
+  # into the case folder first, a case in the scratch space keeps its sets there
+  case_path = _webui_resolve_case_profile_source(basename(casefile); case_directory = directory, application_root, for_write = true)
+  isfile(case_path) || return redirectq(_webui_case_not_found_message(casefile, last(_webui_locate_case(basename(casefile), directory; application_root))))
+  set_dir = dirname(case_path)
   noise = String(_webui_form_value(form, "noise", "")) == "true"
   gross_k = something(tryparse(Float64, String(_webui_form_value(form, "gross_error_k", "0"))), 0.0)
   (isfinite(gross_k) && gross_k >= 0.0) || return redirectq("gross error k must be a non-negative number")
@@ -3366,8 +3444,8 @@ function handle_se_generate_measurements(form::AbstractDict; output_root::Abstra
   # every generation writes a NEW file, stamped with the wall-clock time,
   # so a fresh set never overwrites the one a run just used and the noisy
   # copy of a set keeps standing next to it
-  out_name = _webui_stamped_measurement_name(directory, string(splitext(basename(casefile))[1], ".measurements"))
-  out_path = joinpath(directory, out_name)
+  out_name = _webui_stamped_measurement_name(set_dir, string(splitext(basename(casefile))[1], ".measurements"))
+  out_path = joinpath(set_dir, out_name)
   # the actual import/solve/generation lives in the SE service layer
   # (_se_generate_measurement_set): the Web UI layer never calls a solver
   # directly, the same architecture rule the run handlers follow
@@ -3431,12 +3509,14 @@ function handle_se_add_noise(form::AbstractDict; output_root::AbstractString = d
   back(msg) = _webui_se_redirect(casefile, msg)
   isempty(casefile) && return back("Select a case before adding noise to its measurements.")
   (basename(casefile) == casefile && !occursin(r"[\\/]", casefile)) || return back("Invalid case name.")
-  case_path = joinpath(directory, casefile)
-  isfile(case_path) || return back("Case file not found: $(casefile)")
+  # the noisy set is written next to the case, as in generate-measurements
+  case_path = _webui_resolve_case_profile_source(casefile; case_directory = directory, application_root, for_write = true)
+  isfile(case_path) || return back(_webui_case_not_found_message(casefile, last(_webui_locate_case(casefile, directory; application_root))))
+  set_dir = dirname(case_path)
   source = strip(String(something(_webui_form_value(form, "measurement_file", ""), "")))
   seed = something(tryparse(Int, strip(String(something(_webui_form_value(form, "noise_seed", ""), "")))), 42)
-  out_name = _webui_stamped_measurement_name(directory, string(first(splitext(basename(casefile))), ".noisy"))
-  out_path = joinpath(directory, out_name)
+  out_name = _webui_stamped_measurement_name(set_dir, string(first(splitext(basename(casefile))), ".noisy"))
+  out_path = joinpath(set_dir, out_name)
   rows = try
     # the session's configuration file plus the case's own settings decide
     # how the case is imported
@@ -3448,7 +3528,7 @@ function handle_se_add_noise(form::AbstractDict; output_root::AbstractString = d
     index = _se_measurement_index(imported, _se_case_format(case_path; requested = _webui_case_format_hint(case_path)))
     index === nothing && return back("$(casefile): the CGMES import kept no CGMES model to key the measurement table by mRID.")
     if !isempty(source)
-      src = joinpath(directory, source)
+      src = joinpath(set_dir, basename(source))
       empty!(net.measurements)
       _read_measurement_file!(net, src; index = isMeasurementTable(src) ? index : nothing)
     end
@@ -3517,17 +3597,18 @@ function handle_se_reset_settings(form::AbstractDict; output_root::AbstractStrin
   casefile = String(_webui_form_value(form, "casefile", ""))
   redirectq(msg) = _webui_se_redirect(casefile, msg)
   isempty(casefile) && return redirectq("no case selected")
-  case_path = joinpath(directory, basename(casefile))
-  isfile(case_path) || return redirectq("case not found: $(casefile)")
+  case_path, searched = _webui_locate_case(basename(casefile), directory; application_root)
+  case_path === nothing && return redirectq(_webui_case_not_found_message(casefile, searched))
   removed_any = false
   try
+    # the settings a shipped case brings stay in the package (read only)
     path = _webui_case_settings_path(output_root, case_path; case_directory = directory)
-    if isfile(path)
+    if isfile(path) && !_webui_in_package_folder(path)
       rm(path)
       removed_any = true
     end
     legacy = _webui_legacy_case_settings_path(output_root, case_path; case_directory = directory)
-    if isfile(legacy)
+    if isfile(legacy) && !_webui_in_package_folder(legacy)
       rm(legacy; force = true)
       removed_any = true
     end

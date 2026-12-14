@@ -842,6 +842,11 @@ function _webui_casefile_options_in_directory(directory::AbstractString)::Vector
   return sort!(files; by = lowercase)
 end
 
+# the selectable cases of every folder a bare name is looked up in before the
+# shipped cases (the user's case folder, the scratch space), one entry per name
+_webui_casefile_options_searched(case_directory::AbstractString)::Vector{String} =
+  sort!(unique!(reduce(vcat, (_webui_casefile_options_in_directory(d) for d in _webui_case_search_dirs(case_directory)); init = String[])); by = lowercase)
+
 function _webui_for002_reference_options_in_directory(directory::AbstractString)::Vector{String}
   isdir(directory) || return String[]
   files = filter(readdir(directory)) do name
@@ -964,13 +969,96 @@ function _webui_recall_selected_case(output_root::AbstractString)::String
   end
 end
 
-function _webui_resolve_case_profile_source(casefile::AbstractString; case_directory::Union{Nothing,AbstractString} = nothing, application_root::AbstractString = _webui_application_root())::String
+"""
+    _webui_case_search_dirs(case_directory) -> Vector{String}
+
+The folders a bare case name is looked up in, in this order: the user's case
+folder `case_directory` (uploads, saved copies, case settings, measurement
+sets), then the scratch space of SparlectraAdapters
+(`SparlectraAdapters.large_cases_dir()`, downloaded and large cases) when
+`case_directory` is the default case folder of the Web UI. An own output root
+keeps its downloads in its own case folder. The shipped cases come last,
+read where the packages ship them (`_webui_shipped_case_dirs`).
+"""
+function _webui_case_search_dirs(case_directory::AbstractString)::Vector{String}
+  dirs = [normpath(abspath(String(case_directory)))]
+  dirs[1] == normpath(abspath(default_webui_case_cache_dir())) && push!(dirs, normpath(abspath(SparlectraAdapters.large_cases_dir())))
+  return unique!(dirs)
+end
+
+# the folders of the shipped cases, in the order _webui_bundled_case_source
+# reads them, and the CGMES demo deliveries (read only)
+_webui_shipped_case_dirs(application_root::AbstractString)::Vector{String} =
+  [_webui_data_dir(application_root, sub) for sub in ("mpower", "scf", "qsts", "PGM", "powsybl", "cgmes_demo")]
+
+"""
+    _webui_locate_case(casefile, case_directory; application_root) -> (path, searched)
+
+The file (or CGMES delivery folder) behind a case name and every place that
+was searched, for the message when there is none (`path === nothing`). A
+bare name is looked up in the user's case folder, then in the scratch space
+(`_webui_case_search_dirs`), then among the shipped cases, which are
+read where the package ships them (read only, never copied for reading). A
+shipped CGMES demo delivery is packed as a ZIP into the user's case folder on
+first use. An absolute path is taken as it is; a relative path with a folder
+part is resolved against the case folder (never above it).
+"""
+function _webui_locate_case(casefile::AbstractString, case_directory::Union{Nothing,AbstractString}; application_root::AbstractString = _webui_application_root())::Tuple{Union{Nothing,String},Vector{String}}
+  raw = String(strip(String(casefile)))
+  isempty(raw) && return (nothing, String[])
+  if isabspath(raw)
+    path = normpath(raw)
+    return (ispath(path) ? path : nothing, [path])
+  end
+  if occursin('/', raw) || occursin('\\', raw)
+    ".." in splitpath(raw) && return (nothing, String[])
+    base = case_directory === nothing ? _webui_data_dir(application_root, "mpower") : String(case_directory)
+    path = normpath(joinpath(base, raw))
+    return (ispath(path) ? path : nothing, [dirname(path)])
+  end
+  searched = String[]
+  if case_directory !== nothing
+    for dir in _webui_case_search_dirs(case_directory)
+      push!(searched, dir)
+      path = joinpath(dir, raw)
+      ispath(path) && return (normpath(path), searched)
+    end
+  end
+  append!(searched, _webui_shipped_case_dirs(application_root))
+  shipped = _webui_bundled_case_source(application_root, raw)
+  shipped === nothing || return (shipped, searched)
+  if case_directory !== nothing && _webui_cgmes_demo_folder(application_root, raw) !== nothing
+    return (_webui_stage_bundled_case!(application_root, case_directory, raw), searched)
+  end
+  return (nothing, searched)
+end
+
+# The message of a case that is in none of the places searched.
+_webui_case_not_found_message(casefile::AbstractString, searched::AbstractVector{<:AbstractString})::String =
+  isempty(searched) ? "Case not found: $(casefile)" : "Case not found: $(casefile) (searched: $(join(searched, ", ")))"
+
+"""
+    _webui_resolve_case_profile_source(casefile; case_directory, application_root, for_write = false) -> String
+
+The path of the case `casefile` (`_webui_locate_case`); for a case
+that is nowhere the path it would have in the user's case folder (callers
+test it with `isfile`), `""` for an unsafe name. With `for_write = true` the
+path is one next to which a file may be written (case settings, weights,
+scenarios, measurement sets): a shipped case is first copied with its
+companions into the user's case folder (`_webui_stage_bundled_case!`),
+the package stays read only and the copy is found first from then on.
+"""
+function _webui_resolve_case_profile_source(casefile::AbstractString; case_directory::Union{Nothing,AbstractString} = nothing, application_root::AbstractString = _webui_application_root(), for_write::Bool = false)::String
   raw = strip(String(casefile))
   isempty(raw) && return ""
-  if isabspath(raw)
-    return normpath(raw)
-  end
+  isabspath(raw) && return normpath(raw)
   ".." in splitpath(raw) && return ""
+  path, _ = _webui_locate_case(raw, case_directory; application_root)
+  if path !== nothing
+    (for_write && case_directory !== nothing && _webui_in_package_folder(path)) || return path
+    staged = _webui_stage_bundled_case!(application_root, case_directory, basename(path))
+    staged === nothing || return staged
+  end
   base = case_directory === nothing ? _webui_data_dir(application_root, "mpower") : String(case_directory)
   return normpath(joinpath(base, raw))
 end
@@ -998,8 +1086,10 @@ function _webui_case_config_from_settings(settings_raw::AbstractDict)
   return keep, sort!(dropped)
 end
 
-function _webui_case_settings_path(output_root::AbstractString, casefile::AbstractString; case_directory::Union{Nothing,AbstractString} = nothing)::String
-  source = isabspath(strip(String(casefile))) ? normpath(String(casefile)) : _webui_resolve_case_profile_source(casefile; case_directory)
+# `for_write = true`: the path a save writes to; a shipped case is first
+# copied into the user's case folder (see _webui_resolve_case_profile_source)
+function _webui_case_settings_path(output_root::AbstractString, casefile::AbstractString; case_directory::Union{Nothing,AbstractString} = nothing, for_write::Bool = false)::String
+  source = isabspath(strip(String(casefile))) ? normpath(String(casefile)) : _webui_resolve_case_profile_source(casefile; case_directory, for_write)
   isempty(source) && throw(ArgumentError("Unsafe MATPOWER case path for case-settings profile."))
   # saved settings live in the case configuration file next to the case
   return case_config_path(source)
@@ -1064,8 +1154,8 @@ end
 
 # No output_root parameter (unlike the sidecar helper it mirrors): the file
 # lives next to the case, output_root is irrelevant, so it is left out.
-function _webui_case_weights_path(casefile::AbstractString; case_directory::Union{Nothing,AbstractString} = nothing)::String
-  source = isabspath(strip(String(casefile))) ? normpath(String(casefile)) : _webui_resolve_case_profile_source(casefile; case_directory)
+function _webui_case_weights_path(casefile::AbstractString; case_directory::Union{Nothing,AbstractString} = nothing, for_write::Bool = false)::String
+  source = isabspath(strip(String(casefile))) ? normpath(String(casefile)) : _webui_resolve_case_profile_source(casefile; case_directory, for_write)
   isempty(source) && throw(ArgumentError("Unsafe MATPOWER case path for contingency weights."))
   return joinpath(dirname(source), _webui_case_weights_filename(source))
 end
@@ -1182,7 +1272,8 @@ function _webui_case_config_field_values(casefile::AbstractString, case_director
   values = Dict{String,Any}()
   name = strip(String(casefile))
   isempty(name) && return values
-  path = isabspath(name) ? name : (case_directory === nothing ? name : joinpath(String(case_directory), name))
+  # the user's case folder, the scratch space, then the shipped cases
+  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
   (isfile(path) || isdir(path)) || return values
   merged = Dict{String,Any}()
   if lowercase(splitext(path)[2]) == ".json" && isfile(path)
@@ -1475,7 +1566,8 @@ end
 function _webui_case_source_file(casefile::AbstractString, case_directory; application_root::AbstractString = _webui_application_root())::Union{Nothing,String}
   name = String(strip(String(casefile)))
   isempty(name) && return nothing
-  path = isabspath(name) ? name : (case_directory === nothing ? name : joinpath(String(case_directory), name))
+  # the user's case folder, the scratch space, then the shipped cases
+  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
   if !isfile(path) && !isabspath(name) && !occursin('/', name) && !occursin('\\', name)
     bundled = _webui_bundled_case_source(application_root, name)
     bundled === nothing || (path = bundled)
@@ -1564,7 +1656,8 @@ _webui_case_file_frequency(casefile::AbstractString, case_directory; application
 function _webui_case_config_dropped_keys(casefile::AbstractString, case_directory)::Vector{String}
   name = strip(String(casefile))
   isempty(name) && return String[]
-  path = isabspath(name) ? name : (case_directory === nothing ? name : joinpath(String(case_directory), name))
+  # the user's case folder, the scratch space, then the shipped cases
+  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
   (lowercase(splitext(path)[2]) == ".json" && isfile(path)) || return String[]
   dropped = String[]
   try
@@ -1586,7 +1679,8 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
   values = Dict{String,Any}()
   name = strip(String(casefile))
   isempty(name) && return values
-  path = isabspath(name) ? name : (case_directory === nothing ? name : joinpath(String(case_directory), name))
+  # the user's case folder, the scratch space, then the shipped cases
+  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
   cfg_path = try
     case_config_path(path)
   catch
@@ -1661,7 +1755,8 @@ end
 function _webui_case_has_config_file(casefile::AbstractString, case_directory)::Bool
   name = strip(String(casefile))
   isempty(name) && return false
-  path = isabspath(name) ? name : (case_directory === nothing ? name : joinpath(String(case_directory), name))
+  # the user's case folder, the scratch space, then the shipped cases
+  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
   (isfile(path) || isdir(path)) || return false
   return isfile(case_config_path(path))
 end
@@ -1862,8 +1957,10 @@ end
 ## the packaged defaults (variant A, _webui_case_adoption). Returns
 ## `(path, adopted)`, or `nothing` when nothing was written.
 function _webui_merge_case_settings!(output_root::AbstractString, casefile_path::AbstractString, updates::AbstractDict; config_file::AbstractString, case_directory::Union{Nothing,AbstractString} = nothing)
-  source = isabspath(strip(String(casefile_path))) ? normpath(String(casefile_path)) : _webui_resolve_case_profile_source(casefile_path; case_directory)
-  isempty(source) && return nothing
+  # writes the case configuration file next to the case: a shipped case is
+  # copied into the user's case folder first
+  source = isabspath(strip(String(casefile_path))) ? normpath(String(casefile_path)) : _webui_resolve_case_profile_source(casefile_path; case_directory, for_write = true)
+  (isempty(source) || _webui_in_package_folder(source)) && return nothing
   existing_config = try
     load_case_config(source)
   catch err

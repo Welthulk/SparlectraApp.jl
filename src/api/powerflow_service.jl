@@ -97,6 +97,12 @@ function _resolve_powerflow_casefile(
 
   trusted_directory = abspath(case_directory)
   mkpath(trusted_directory)
+  # a bare name that is not in the case folder may be a shipped case: read
+  # where the package ships it (read only), never downloaded or copied
+  if !ispath(joinpath(trusted_directory, requested))
+    shipped = _webui_bundled_case_source(_webui_application_root(), requested)
+    shipped === nothing || return _canonical_matpower_source_for_webui(shipped, trusted_directory)
+  end
   # an uploaded IIDM file or a copied table bundle is a local case: there is
   # nothing to fetch for it, so a miss is a plain not-found and never a
   # MATPOWER download attempt under that name
@@ -568,9 +574,12 @@ function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothin
     # state estimation run (SE phase 5): measurement file resolved against the
     # case cache when it is a bare name
     mf = String(measurement_file)
-    if case_directory !== nothing && !isfile(mf) && !occursin(r"[\\/]", mf)
-      cached = joinpath(abspath(case_directory), mf)
-      isfile(cached) && (mf = abspath(cached))
+    if !isfile(mf) && !occursin(r"[\\/]", mf)
+      # a bare set name: next to the case first (a shipped case is read in
+      # the package together with its sets), then in the case folder
+      next_to_case = joinpath(dirname(abspath(casefile)), mf)
+      cached = case_directory === nothing ? "" : joinpath(abspath(case_directory), mf)
+      isfile(next_to_case) ? (mf = next_to_case) : (isfile(cached) && (mf = abspath(cached)))
     end
     # the measurement placement (Web UI placement page) is an SE request
     # with a placement kind: the same case and set, no estimation

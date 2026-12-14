@@ -79,8 +79,16 @@ function _powerflow_config_notice(config_file::AbstractString)
   isfile(config_file) || return nothing
   try
     result = refresh_sparlectra_config_file(config_file; write = false)
-    return (result.changed || !isempty(result.duplicate_keys)) ? _config_refresh_result_dict(result; config_file) : nothing
-  catch
+    # the notice says "missing newer options or deprecated values": it
+    # appears only when there are such keys; a refresh that would only
+    # drop the comments of a complete file (changed = true for every
+    # commented copy of the template) is no reason for it
+    notable = !isempty(result.missing_keys) || !isempty(result.normalized_keys) || !isempty(result.removed_keys) || !isempty(result.duplicate_keys)
+    return notable ? _config_refresh_result_dict(result; config_file) : nothing
+  catch err
+    # a file that cannot be read or parsed: the configuration error of the
+    # page names it, the maintenance notice stays away
+    _webui_config_read_failure(err) || rethrow()
     return nothing
   end
 end
@@ -137,9 +145,35 @@ end
 # of this request: its connection is bound for the routing and rendering of
 # this one request. A runtime stand-in without a connection (tests, the API)
 # renders without a server section.
+#
+# Every request runs with the value fallback of the configuration file: a key
+# whose value is not valid (a 1.x file, a hand edit) falls back to its
+# default with a notice on the pages instead of failing every page and run;
+# the runs a request starts inherit it. The configuration editor checks its
+# text strictly (handle_powerflow_config_editor_save).
 function route_sparlectra_webui(method::AbstractString, target::AbstractString, form::AbstractDict = Dict{String,String}(); output_root::AbstractString = default_webui_output_root(), runtime = nothing)::SparlectraWebUIResponse
   connection = runtime isa _SparlectraWebUIRuntime ? runtime.connection : nothing
-  return Base.ScopedValues.with(() -> _route_sparlectra_webui(method, target, form; output_root, runtime), _WEBUI_REQUEST_CONNECTION => connection)
+  return with_config_value_fallback() do
+    Base.ScopedValues.with(() -> _route_sparlectra_webui(method, target, form; output_root, runtime), _WEBUI_REQUEST_CONNECTION => connection)
+  end
+end
+
+# The notices of the keys of `config_file` that fell back to their defaults
+# (loaded now when the file changed since its last load). A file that does
+# not load at all has its error on the page already (startup_config_error)
+# and gives no notices here.
+function _webui_config_value_notices(config_file::AbstractString)::Vector{String}
+  path = strip(String(config_file))
+  (isempty(path) || !isfile(path)) && return String[]
+  try
+    with_config_value_fallback(() -> load_sparlectra_config(path))
+  catch err
+    # the expected failures: a file that is not valid YAML or holds a fault
+    # that is not one of a single key; the page shows that error
+    _webui_config_read_failure(err) || rethrow()
+    return String[]
+  end
+  return config_value_notices(path)
 end
 
 function _route_sparlectra_webui(method::AbstractString, target::AbstractString, form::AbstractDict; output_root::AbstractString, runtime)::SparlectraWebUIResponse
@@ -168,6 +202,7 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
       import_message = get(query, "import_message", ""),
       download_file = get(query, "download", ""),
       error_message = runtime === nothing ? nothing : runtime.startup_config_error,
+      config_value_notices = _webui_config_value_notices(runtime === nothing ? "" : runtime.config_file),
       config_notice = _powerflow_config_notice(runtime === nothing ? "" : runtime.config_file),
       case_profile,
       show_case_settings_notice = _powerflow_show_case_settings_notice(selected_config_file),
@@ -189,6 +224,7 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
       operation_log = runtime === nothing ? webui_operation_log_path(output_root) : runtime.operation_log,
       selected_casefile = case_page_casefile,
       selected_config_file = get(query, "config_file", runtime === nothing ? "" : runtime.config_file),
+      config_value_notices = _webui_config_value_notices(runtime === nothing ? "" : runtime.config_file),
       import_message = get(query, "import_message", ""),
       download_file = get(query, "download", ""),
       case_profile = case_page_profile,
@@ -205,6 +241,7 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
       operation_log = runtime === nothing ? webui_operation_log_path(output_root) : runtime.operation_log,
       selected_casefile = settings_casefile,
       selected_config_file = get(query, "config_file", runtime === nothing ? "" : runtime.config_file),
+      config_value_notices = _webui_config_value_notices(runtime === nothing ? "" : runtime.config_file),
       save_message = get(query, "save_message", ""),
       case_profile = settings_profile,
       show_case_settings_notice = _powerflow_show_case_settings_notice(get(query, "config_file", runtime === nothing ? "" : runtime.config_file)),
@@ -333,7 +370,7 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
     return _webui_redirect(redirect_target)
   elseif verb == "GET" && path == "/powerflow/line-diagram"
     # the layout of a case drawn in its own window (no values)
-    return handle_line_diagram(query; output_root, case_directory = runtime === nothing ? nothing : runtime.case_directory, config_file = get(query, "config_file", runtime === nothing ? "" : runtime.config_file))
+    return handle_line_diagram(query; output_root, case_directory = runtime === nothing ? _webui_case_directory(; output_root) : runtime.case_directory, config_file = get(query, "config_file", runtime === nothing ? "" : runtime.config_file))
   elseif verb == "GET" && startswith(path, "/powerflow/result/") && endswith(path, "/line-diagram")
     # the layout of the case of a run with the values of the run
     encoded_run_id = path[(lastindex("/powerflow/result/") + 1):(lastindex(path) - lastindex("/line-diagram"))]

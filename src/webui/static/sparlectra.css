@@ -1530,6 +1530,18 @@ nav {
   color: #1f3d66;
 }
 
+/* configuration values that fell back to their defaults */
+.alert-warning {
+  background: #fff7e0;
+  color: #6b4a00;
+  border: 1px solid #ecd28a;
+}
+
+.config-value-notice ul {
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+}
+
 .sysimage-facts {
   display: grid;
   grid-template-columns: max-content 1fr;
