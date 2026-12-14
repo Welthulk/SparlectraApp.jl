@@ -144,6 +144,37 @@ function run_webui_fast_tests()
             @test !occursin("MATPOWER", sprint(showerror, err))
         end)() end
 
+        @testset "package data folders are never a write target" begin (function ()
+            # A page rendered without a case folder of the caller (no
+            # runtime) took the shipped data/mpower as its case folder, and
+            # listing the cases packed every CGMES demo ZIP into the package.
+            # Staging into a package folder falls back to the read-only
+            # behaviour, the pages use the user case folder below the output
+            # root.
+            app_root = normpath(pkgdir(Sparlectra))
+            pkg_mpower = SparlectraApp._webui_data_dir(app_root, "mpower")
+            pkg_dirs = filter(isdir, unique([pkg_mpower, joinpath(pkgdir(SparlectraApp.SparlectraAdapters), "data", "mpower"), joinpath(app_root, "data", "mpower")]))
+            listing() = Dict(d => sort(readdir(d)) for d in pkg_dirs)
+            before = listing()
+            staged = SparlectraApp._webui_stage_bundled_case!(app_root, pkg_mpower, "sp_case14_cgmes.zip")
+            @test isfile(staged)
+            @test !SparlectraApp._webui_in_package_folder(staged)
+            @test SparlectraApp._webui_stage_bundled_case!(app_root, pkg_mpower, "sp_case9.m") == joinpath(pkg_mpower, "sp_case9.m")
+            root = joinpath(mktempdir(), "runs")
+            ctx = SparlectraApp._webui_case_context(; application_root = app_root, output_root = root)
+            @test ctx.effective_case_directory == SparlectraApp.default_webui_case_cache_dir(root)
+            @test SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case"; output_root = root).status == 200
+            @test SparlectraApp.route_sparlectra_webui("GET", "/powerflow"; output_root = root).status == 200
+            @test listing() == before
+            @test isempty([f for d in pkg_dirs for f in readdir(d) if endswith(f, "_cgmes.zip")])
+            # rendering the case list packs no demo ZIP into the user case
+            # folder either; a save next to the case stages it there
+            user_cases = SparlectraApp.default_webui_case_cache_dir(root)
+            @test isempty([f for f in readdir(user_cases) if endswith(f, "_cgmes.zip")])
+            @test SparlectraApp._webui_resolve_case_profile_source("sp_case14_cgmes.zip"; case_directory = user_cases, application_root = app_root, for_write = true) == joinpath(user_cases, "sp_case14_cgmes.zip")
+            @test isfile(joinpath(user_cases, "sp_case14_cgmes.zip"))
+        end)() end
+
         @testset "settings save reaches the run without POST fields" begin (function ()
             # The riskiest single assumption of the page split: a value saved on the Settings page must reach a run whose
             # POST no longer carries the field, via resolve_config, and the

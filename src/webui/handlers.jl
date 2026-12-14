@@ -1692,10 +1692,12 @@ end
 # their shipped cases, and the application); a file in one of them (a
 # configuration template, a shipped case) is never written in place. The
 # adapters are a folder of their own in an installation, inside the library
-# checkout only in development.
-function _webui_in_package_folder(path::AbstractString)::Bool
+# checkout only in development. An `application_root` (the library folder the
+# Web UI reads its shipped cases from, which may be another checkout than the
+# loaded one) counts as a package folder too.
+function _webui_in_package_folder(path::AbstractString, application_root::Union{Nothing,AbstractString} = nothing)::Bool
   file = normpath(abspath(String(path)))
-  for root in (SPARLECTRA_ROOT, pkgdir(SparlectraAdapters), pkgdir(@__MODULE__))
+  for root in (SPARLECTRA_ROOT, pkgdir(SparlectraAdapters), pkgdir(@__MODULE__), application_root)
     root === nothing && continue
     prefix = string(rstrip(normpath(abspath(root)), ('/', '\\')), Base.Filesystem.path_separator)
     startswith(file, prefix) && return true
@@ -1969,7 +1971,6 @@ end
 """Run a PowerFlow request through the Web UI form-to-service boundary."""
 function handle_powerflow_run(form::AbstractDict; default_output_root::AbstractString = default_webui_output_root(), application_root::AbstractString = _webui_application_root(), case_directory::Union{Nothing,AbstractString} = nothing, runner = start_powerflow_run, operation_log::AbstractString = default_output_root)::Dict{String,Any}
   request = powerflow_webui_request(form; default_output_root = default_output_root, case_directory = case_directory, operation_log = operation_log)
-  package_case_directory = _webui_data_dir(application_root, "mpower")
   requested_case = String(request["casefile"])
   if !isabspath(requested_case) && !occursin('/', requested_case) && !occursin('\\', requested_case)
     # the user's case folder, the scratch space, then the shipped cases, read
@@ -1980,7 +1981,10 @@ function handle_powerflow_run(form::AbstractDict; default_output_root::AbstractS
     located, _ = _webui_locate_case(requested_case, case_directory; application_root)
     located === nothing || (request["casefile"] = located)
   end
-  effective_case_directory = case_directory === nothing ? package_case_directory : String(case_directory)
+  # the service resolves (and downloads) a bare name in this folder: the
+  # caller's case folder or the user case folder below the output root,
+  # never the read-only data/mpower of the package
+  effective_case_directory = _webui_case_directory(; case_directory, application_root, output_root = default_output_root)
   event_callback = (event; fields...) -> record_webui_operation!(operation_log, event; route = "/powerflow/run", method = "POST", user_action = false, fields...)
   return start_webui_powerflow_run(request; case_directory = effective_case_directory, runner, event_callback)
 end

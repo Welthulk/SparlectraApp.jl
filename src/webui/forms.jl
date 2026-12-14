@@ -436,12 +436,16 @@ measurement CSVs belong to the case); a missing companion is staged also
 when the case copy exists already. Existing cache files are not
 overwritten here, so user-saved settings survive (a copy that still holds an
 earlier shipped version is replaced at Web UI start by
-[`_webui_refresh_shipped_copies!`](@ref)). With no writable
-`case_directory` the bundled path itself is returned.
+[`_webui_refresh_shipped_copies!`](@ref)). With no `case_directory`, or
+one inside a package folder (read only), the bundled path itself is
+returned, and a CGMES demo ZIP is packed into a temporary folder.
 """
 function _webui_stage_bundled_case!(application_root::AbstractString, case_directory::Union{Nothing,AbstractString}, requested::AbstractString)::Union{Nothing,String}
   name = String(requested)
   (isabspath(name) || occursin('/', name) || occursin('\\', name)) && return nothing
+  # a package folder is never a write target: a caller that hands one in (the
+  # shipped data/mpower as case folder) gets the read-only behaviour
+  case_directory !== nothing && _webui_in_package_folder(joinpath(String(case_directory), name), application_root) && (case_directory = nothing)
   demo_folder = _webui_cgmes_demo_folder(application_root, name)
   if demo_folder !== nothing
     target_dir = case_directory === nothing ? mktempdir() : String(case_directory)
@@ -1041,7 +1045,7 @@ _webui_shipped_case_dirs(application_root::AbstractString)::Vector{String} =
   [_webui_data_dir(application_root, sub) for sub in vcat(_WEBUI_SHIPPED_CASE_DIRS, ["cgmes_demo"])]
 
 """
-    _webui_locate_case(casefile, case_directory; application_root) -> (path, searched)
+    _webui_locate_case(casefile, case_directory; application_root, stage = true) -> (path, searched)
 
 The file (or CGMES delivery folder) behind a case name and every place that
 was searched, for the message when there is none (`path === nothing`). A
@@ -1049,10 +1053,12 @@ bare name is looked up in the user's case folder, then in the scratch space
 (`_webui_case_search_dirs`), then among the shipped cases, which are
 read where the package ships them (read only, never copied for reading). A
 shipped CGMES demo delivery is packed as a ZIP into the user's case folder on
-first use. An absolute path is taken as it is; a relative path with a folder
-part is resolved against the case folder (never above it).
+first use; with `stage = false` (a lookup that only reads, such as the case
+list of a page) nothing is packed and an unpacked delivery is not found. An
+absolute path is taken as it is; a relative path with a folder part is
+resolved against the case folder (never above it).
 """
-function _webui_locate_case(casefile::AbstractString, case_directory::Union{Nothing,AbstractString}; application_root::AbstractString = _webui_application_root())::Tuple{Union{Nothing,String},Vector{String}}
+function _webui_locate_case(casefile::AbstractString, case_directory::Union{Nothing,AbstractString}; application_root::AbstractString = _webui_application_root(), stage::Bool = true)::Tuple{Union{Nothing,String},Vector{String}}
   raw = String(strip(String(casefile)))
   isempty(raw) && return (nothing, String[])
   if isabspath(raw)
@@ -1076,7 +1082,7 @@ function _webui_locate_case(casefile::AbstractString, case_directory::Union{Noth
   append!(searched, _webui_shipped_case_dirs(application_root))
   shipped = _webui_bundled_case_source(application_root, raw)
   shipped === nothing || return (shipped, searched)
-  if case_directory !== nothing && _webui_cgmes_demo_folder(application_root, raw) !== nothing
+  if stage && case_directory !== nothing && _webui_cgmes_demo_folder(application_root, raw) !== nothing
     return (_webui_stage_bundled_case!(application_root, case_directory, raw), searched)
   end
   return (nothing, searched)
@@ -1096,13 +1102,16 @@ path is one next to which a file may be written (case settings, weights,
 scenarios, measurement sets): a shipped case is first copied with its
 companions into the user's case folder (`_webui_stage_bundled_case!`),
 the package stays read only and the copy is found first from then on.
+A lookup that only reads (`for_write = false`: the settings lookup of every
+entry of the case list, the format hint) packs no CGMES demo ZIP, so
+rendering a page writes no case file.
 """
 function _webui_resolve_case_profile_source(casefile::AbstractString; case_directory::Union{Nothing,AbstractString} = nothing, application_root::AbstractString = _webui_application_root(), for_write::Bool = false)::String
   raw = strip(String(casefile))
   isempty(raw) && return ""
   isabspath(raw) && return normpath(raw)
   ".." in splitpath(raw) && return ""
-  path, _ = _webui_locate_case(raw, case_directory; application_root)
+  path, _ = _webui_locate_case(raw, case_directory; application_root, stage = for_write)
   if path !== nothing
     (for_write && case_directory !== nothing && _webui_in_package_folder(path)) || return path
     staged = _webui_stage_bundled_case!(application_root, case_directory, basename(path))

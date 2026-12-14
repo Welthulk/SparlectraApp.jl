@@ -1019,6 +1019,7 @@ re-deriving it (and drifting apart) per page.
 function _webui_case_context(;
   application_root::AbstractString = _webui_application_root(),
   case_directory::Union{Nothing,AbstractString} = nothing,
+  output_root::AbstractString = default_webui_output_root(),
   selected_casefile::AbstractString = "",
   selected_config_file::AbstractString = "",
   case_profile = nothing,
@@ -1061,8 +1062,11 @@ function _webui_case_context(;
   # read where the package ships them, a copy goes to the user's folder only
   # when something is saved next to one
   casefiles = sort!(unique!(vcat(casefiles, _webui_bundled_scf_options(application_root))); by = lowercase)
-  bundled_case_directory = _webui_data_dir(application_root, "mpower")
-  effective_case_directory = case_directory === nothing ? bundled_case_directory : String(case_directory)
+  # without a case folder of the caller the pages use the user case folder
+  # below the output root, as the handlers do; the shipped data/mpower of
+  # the package is read only and never a case folder (the case list resolved
+  # every case against it and packed the CGMES demo ZIPs into the package)
+  effective_case_directory = _webui_case_directory(; case_directory, application_root, output_root)
   for002_candidates = _webui_for002_reference_options_in_directory(effective_case_directory)
   selected_value = strip(selected_casefile)
   existing_value = selected_value in casefiles ? selected_value : ""
@@ -1803,7 +1807,7 @@ function render_case_page(;
   case_profile = nothing,
   submitted_form = nothing,
 )::String
-  ctx = _webui_case_context(; application_root, case_directory, selected_casefile, selected_config_file, case_profile, submitted_form, show_case_settings_notice = false)
+  ctx = _webui_case_context(; application_root, case_directory, output_root, selected_casefile, selected_config_file, case_profile, submitted_form, show_case_settings_notice = false)
   profile_values = ctx.profile_values
   effective_case_directory = ctx.effective_case_directory
   effective_case_value = ctx.effective_case_value
@@ -2427,7 +2431,7 @@ function render_settings_page(;
   # the file's old values right after "Saved settings for this case". A
   # save with target this case writes what the form shows.
   stored_profile_path = case_profile isa AbstractDict ? String(get(case_profile, "_profile_path", "")) : ""
-  ctx = _webui_case_context(; application_root, case_directory, selected_casefile, selected_config_file, case_profile, submitted_form, show_case_settings_notice, apply_case_levels = show_case_profile, case_scope_from_defaults = show_case_profile)
+  ctx = _webui_case_context(; application_root, case_directory, output_root, selected_casefile, selected_config_file, case_profile, submitted_form, show_case_settings_notice, apply_case_levels = show_case_profile, case_scope_from_defaults = show_case_profile)
   profile_values = ctx.profile_values
   profile_path = isempty(ctx.profile_path) ? stored_profile_path : ctx.profile_path
   error_html = _webui_error_alert_html(error_message)
@@ -2500,7 +2504,7 @@ function render_powerflow_form(;
   show_case_settings_notice::Bool = true,
   se_query::AbstractDict = Dict{String,String}(),
 )::String
-  ctx = _webui_case_context(; application_root, case_directory, selected_casefile, selected_config_file, case_profile, submitted_form, show_case_settings_notice)
+  ctx = _webui_case_context(; application_root, case_directory, output_root, selected_casefile, selected_config_file, case_profile, submitted_form, show_case_settings_notice)
   profile_values = ctx.profile_values
   error_html = _webui_error_alert_html(error_message)
   # a freshly exported file is offered right here: it was written next to the

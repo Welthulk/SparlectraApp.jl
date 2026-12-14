@@ -325,7 +325,8 @@ end
 function _sp_case14_off_sv_tap_step()
   dir = mktempdir()
   for f in readdir(cgmes_fixture_dir("sp_case14"))
-    cp(joinpath(cgmes_fixture_dir("sp_case14"), f), joinpath(dir, f))
+    # writable copies: an installed package is read only, and cp keeps the mode
+    chmod(cp(joinpath(cgmes_fixture_dir("sp_case14"), f), joinpath(dir, f)), 0o644)
   end
   rtc = only(tc for tc in objectsOf(loadCGMES(dir), :RatioTapChanger) if !haskey(tc.refs, :TapChangerControl))
   ssh_step = Int(num(rtc, :step))

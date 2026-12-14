@@ -962,6 +962,7 @@ form:
         # the (empty) FOR002 reference field and offers both FOR002 files
         dat_run_html = SparlectraApp.render_powerflow_form(
           application_root = application_root,
+          case_directory = case_directory,
           selected_casefile = "FOR001.DAT",
         )
         @test dtf_open(dat_run_html)
@@ -2879,7 +2880,8 @@ form:
         # a scenarios block; the flows add their own scenario next to it)
         scf_name = "sp_case60.scf.json"
         scf_path = joinpath(casedir, scf_name)
-        cp(joinpath(pkgdir(Sparlectra), "data", "scf", scf_name), scf_path)
+        # a writable copy: an installed package is read only, and cp keeps the mode
+        SparlectraApp._webui_user_copy!(joinpath(pkgdir(Sparlectra), "data", "scf", scf_name), scf_path)
         # the shipped block is mode explicit (the named
         # scenarios are what an editor shows); no staging rewrite needed
         scfcase = Sparlectra.read_scf_json(scf_path)
