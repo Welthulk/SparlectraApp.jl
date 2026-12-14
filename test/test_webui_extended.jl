@@ -3457,6 +3457,15 @@ function _webui_short_circuit_status_tests()
         @test row(boxes["branch:$(k)"], "P at A") == ["P at A", "", "4.352 MW"]
         @test row(boxes["branch:$(k)"], "Q at B") == ["Q at B", "", "-3.478 Mvar"]
         @test row(boxes["branch:$(k)"], "r")[2] == row(br, "r")[2]
+        # an isolated bus: its CSV row is no solution, so the box says so and
+        # shows none of its numbers as a result
+        b2 = items[2].index
+        iso = mkpath(joinpath(dir, "run_isolated"))
+        write(joinpath(iso, "bus_voltages_complex.csv"), "bus;bus_name;type;vm_pu;va_deg;v_kV;p_gen_MW\n$(b2);B;ISOLATED;1;0;110;5\n")
+        ibox = SparlectraApp._webui_diagram_boxes(net, iso)["node:$(b2)"]
+        @test row(ibox, "state") == ["state", "", "isolated, not solved"]
+        @test row(ibox, "U") === nothing
+        @test all(x -> x[1] == "state" || isempty(x[3]), ibox["rows"])
         # the page carries the boxes; a "<" in a name cannot end the script
         page = SparlectraApp.render_line_diagram_page(net; title = "x", boxes, has_run = true)
         @test occursin("const RUN = true;", page) && occursin("\"Bus $(nb)\"", page)

@@ -78,10 +78,19 @@ in MW and Mvar with three decimals (kW resolution).
 function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String,Dict{String,Any}}
   buses = Dict{Int,Dict{String,String}}()
   flows = Dict{Int,Dict{String,String}}()
+  # an isolated bus is not part of the solved network: its CSV row carries
+  # the start voltage and the set powers, not a solution, so its boxes show
+  # no result values but say that it is isolated
+  isolated = Set{Int}()
   if !isempty(output_dir)
     for r in _webui_read_result_csv(joinpath(output_dir, "bus_voltages_complex.csv"))
       b = tryparse(Int, get(r, "bus", ""))
-      b === nothing || (buses[b] = r)
+      b === nothing && continue
+      if occursin("ISOLATED", uppercase(get(r, "type", "")))
+        push!(isolated, b)
+      else
+        buses[b] = r
+      end
     end
     for r in _webui_read_result_csv(joinpath(output_dir, "branch_flows.csv"))
       b = tryparse(Int, get(r, "branch_index", ""))
@@ -123,6 +132,7 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
     # a voltage setpoint holds only at a regulated bus (PV or slack)
     _webui_regulated_bus(nd) || (vset = nothing)
     opt(f, x) = x === nothing ? "" : f(x)
+    b in isolated && push!(rows, ["state", "", "isolated, not solved"])
     push!(rows, ["U", "", res(r, "v_kV", 2, " kV")])
     push!(rows, ["U pu", opt(v -> _webui_fmt(v, 4), vset), res(r, "vm_pu", 4, "")])
     push!(rows, ["angle", "", res(r, "va_deg", 3, " deg")])
