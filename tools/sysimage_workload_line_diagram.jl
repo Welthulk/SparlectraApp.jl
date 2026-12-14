@@ -14,13 +14,16 @@
 
 # file: tools/sysimage_workload_line_diagram.jl
 # purpose: precompile execution workload for the line diagram renderer
-#          SparlectraDiagram. tools/build_sysimage.jl and tools/build_app.jl
-#          add this file to the workload only when SparlectraDiagram goes
-#          into the image, so the file can load it unconditionally. It draws
-#          one small hand-built layout (no external data, no download) the
-#          way the Web UI does: through the registered renderer with the
-#          diagram and width keywords, plus the direct call and the item
-#          data the renderer reads. Never run this file directly;
+#          package that SPARLECTRA_LINE_DIAGRAM names. tools/build_sysimage.jl
+#          and tools/build_app.jl add this file to the workload only when
+#          that package goes into the image, so the file can load it
+#          unconditionally. The package is not named here: the build process
+#          that runs this file inherits the variable, and the package is
+#          loaded by that name through Base.require, from the environment
+#          the build put it into. It draws one small hand-built layout (no
+#          external data, no download) the way the Web UI does: through the
+#          registered renderer with the diagram and width keywords, plus the
+#          item data a renderer reads. Never run this file directly;
 #          PackageCompiler executes it in a child process during the build.
 #
 #          Deliberately no `if` anywhere in this file: a guarded block of a
@@ -28,7 +31,11 @@
 #          belongs to the build script that picks the workload files.
 
 using Sparlectra
-using SparlectraDiagram
+
+# the renderer package by the name the build planned with (the same
+# variable, surrounding blanks dropped as in tools/sysimage_launcher.jl);
+# its __init__ registers the renderer with Sparlectra
+Base.require(Base.identify_package(String(strip(ENV["SPARLECTRA_LINE_DIAGRAM"]))))
 
 # Same progress protocol as tools/sysimage_workload.jl: one prefixed line on
 # stdout moves the console progress line of the parent build script.
@@ -78,12 +85,11 @@ end
 
 function _line_diagram_workload()
   net = _line_diagram_workload_net()
-  # the call of the Web UI: the registered renderer with both keywords
-  svg = layout_renderer()(net; diagram = 1, width = 800)
-  # the direct call with its defaults, and the data of every item
-  svg_default = netDiagramSVG(net)
+  # the call of the Web UI (src/webui/line_diagram.jl): the registered
+  # renderer with both keywords, and the data of every item
+  svg = layout_renderer()(net; diagram = 1, width = 1600)
   infos = [layout_item_info(net, it) for it in net.layout.diagrams[1].items]
-  println("line diagram workload: ", length(svg), " and ", length(svg_default), " bytes of SVG, ", length(infos), " items")
+  println("line diagram workload: ", length(svg), " bytes of SVG, ", length(infos), " items")
   return nothing
 end
 

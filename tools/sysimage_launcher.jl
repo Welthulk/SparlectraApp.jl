@@ -21,7 +21,7 @@
 #          be replaced by one that starts from the image. Being a module also
 #          makes the decision testable without starting a Web UI. It also
 #          owns the decision about the line diagram renderer
-#          (SparlectraDiagram, SPARLECTRA_LINE_DIAGRAM), shared by the start
+#          (the package SPARLECTRA_LINE_DIAGRAM names), shared by the start
 #          and both builds.
 
 module SysimageLauncher
@@ -235,62 +235,71 @@ function foreign_sysimage_owner(image::AbstractString, project_dir::AbstractStri
   return _comparable_dir(recorded) == _comparable_dir(project_dir) ? nothing : String(recorded)
 end
 
-# --- line diagram renderer (SparlectraDiagram) -------------------------------
+# --- line diagram renderer -----------------------------------------------------
 # Sparlectra keeps the diagram layout and a registration point for a renderer
-# (register_layout_renderer!); the drawing itself is the separate package
-# SparlectraDiagram. Sparlectra does not depend on it in any form: no [deps],
-# no [weakdeps], no extension. Whether it is used is decided here, on plain
-# Base, for the three places that need the answer: the start
-# (start_webui.jl), the sysimage build (tools/build_sysimage.jl) and the app
-# build (tools/build_app.jl). One variable, one finder and one set of report
-# lines, so the three cannot disagree.
+# (register_layout_renderer!); the drawing itself is a separate package that
+# registers itself there from its __init__. Neither Sparlectra nor this
+# application depends on such a package or knows one by name: the package is
+# named by SPARLECTRA_LINE_DIAGRAM and looked up through the load path, its
+# UUID and version come from its own project file. Whether it is used is
+# decided here, on plain Base, for the three places that need the answer: the
+# start (start_webui.jl), the sysimage build (tools/build_sysimage.jl) and the
+# app build (tools/build_app.jl). One variable, one finder and one set of
+# report lines, so the three cannot disagree.
 
 """
-The environment variable that switches the line diagram renderer: unset or
-`auto` loads SparlectraDiagram when it is installed, `off` never loads it and
-the builds leave it out.
+The environment variable that names the line diagram renderer package, for
+example `SPARLECTRA_LINE_DIAGRAM=MyRenderer`. Unset, empty or `off`: no
+renderer is loaded, the builds leave it out and the Line diagram button
+shows its note.
 """
 const LINE_DIAGRAM_ENV = "SPARLECTRA_LINE_DIAGRAM"
-const LINE_DIAGRAM_PACKAGE = "SparlectraDiagram"
-# The UUID of SparlectraDiagram. Needed before any load path lookup: the
-# running sysimage may already carry the package, and that copy is found by
-# its PkgId, not through the load path.
-const LINE_DIAGRAM_UUID = Base.UUID("1324b3cb-b8bd-4b2b-8738-0a915b550687")
 # The library, for the two calls into its registration point
 # (layout_renderer, register_layout_renderer!) after it has been loaded.
 const SPARLECTRA_UUID = Base.UUID("31ce9bba-fd9d-44a1-b005-f5f509afda38")
 
-# The warning about an unknown value goes out once per process. A start reads
-# the setting twice (the sysimage decision and the load), and the second read
-# would otherwise repeat the same line.
+# The notice about `auto` or the warning about an invalid value goes out once
+# per process. A start reads the setting twice (the sysimage decision and the
+# load), and the second read would otherwise repeat the same line.
 const _LINE_DIAGRAM_WARNED = Ref(false)
 
-"""
-    line_diagram_setting(; env = ENV, io = stdout, warn = true) -> Symbol
+# A package name as Pkg accepts it: a Julia identifier without `!`.
+_line_diagram_package_name(value::AbstractString)::Bool = Base.isidentifier(value) && !occursin('!', value)
 
-`:auto` or `:off` from `SPARLECTRA_LINE_DIAGRAM`: unset, empty or `auto` is
-`:auto`, `off` is `:off` (case and surrounding blanks do not matter). Any
-other value prints one warning line on `io` (once per process, and only with
-`warn = true`) and counts as `:auto`.
 """
-function line_diagram_setting(; env = ENV, io::IO = stdout, warn::Bool = true)::Symbol
+    line_diagram_setting(; env = ENV, io = stdout, warn = true) -> String
+
+The renderer package `SPARLECTRA_LINE_DIAGRAM` names, or `""` for none.
+Surrounding blanks do not matter. Unset, empty and `off` (any case) give
+`""` without a word. `auto` (any case), the default of earlier versions that
+looked for one fixed package, gives `""` with one notice line: there is no
+name to look for. A value that is not a valid package name (a Julia
+identifier without `!`) gives `""` with one warning line. Both lines go to
+`io`, once per process and only with `warn = true`.
+"""
+function line_diagram_setting(; env = ENV, io::IO = stdout, warn::Bool = true)::String
   raw = String(get(env, LINE_DIAGRAM_ENV, ""))
-  value = lowercase(strip(raw))
-  (isempty(value) || value == "auto") && return :auto
-  value == "off" && return :off
-  # a typo must not switch the drawing off without a word, and must not stop
-  # the start either: say it once, then behave like auto
+  value = String(strip(raw))
+  (isempty(value) || lowercase(value) == "off") && return ""
+  is_auto = lowercase(value) == "auto"
+  !is_auto && _line_diagram_package_name(value) && return value
+  # neither must stop the start, and neither may switch the drawing off
+  # without a word: say it once, then behave like unset
   if warn && !_LINE_DIAGRAM_WARNED[]
     _LINE_DIAGRAM_WARNED[] = true
-    println(io, "Warning: ", LINE_DIAGRAM_ENV, "=", repr(raw), " is neither auto nor off; treated as auto.")
+    if is_auto
+      println(io, "Note: ", LINE_DIAGRAM_ENV, "=", repr(raw), " is no longer used; set it to the name of the renderer package. No renderer is loaded.")
+    else
+      println(io, "Warning: ", LINE_DIAGRAM_ENV, "=", repr(raw), " is not a package name; no renderer is loaded.")
+    end
   end
-  return :auto
+  return ""
 end
 
 # Version and UUID from the package's own project file. A copy without a
-# readable one (a hand-made directory on the load path) is still loadable;
-# the report line then says "unknown" instead of a version, and the UUID
-# falls back to the one this file knows.
+# readable one (a hand-made directory on the load path) is still loadable by
+# its name alone; the report line then says "unknown" instead of a version
+# and the UUID stays `nothing`.
 function _line_diagram_project(root::AbstractString)
   for name in ("JuliaProject.toml", "Project.toml")
     path = joinpath(root, name)
@@ -301,40 +310,44 @@ function _line_diagram_project(root::AbstractString)
       # expected failure: a broken project file; the version is then unknown,
       # which the report line shows
       err isa TOML.ParserError || rethrow()
-      return ("unknown", LINE_DIAGRAM_UUID)
+      return ("unknown", nothing)
     end
-    uuid = tryparse(Base.UUID, string(get(project, "uuid", "")))
-    return (string(get(project, "version", "unknown")), uuid === nothing ? LINE_DIAGRAM_UUID : uuid)
+    return (string(get(project, "version", "unknown")), tryparse(Base.UUID, string(get(project, "uuid", ""))))
   end
-  return ("unknown", LINE_DIAGRAM_UUID)
+  return ("unknown", nothing)
 end
 
 """
     line_diagram_plan(; env = ENV, finder = Base.find_package, io = stdout, warn = true) -> NamedTuple
 
-What to do about the line diagram renderer. `state` is `:off`
-(`SPARLECTRA_LINE_DIAGRAM=off`), `:absent` (SparlectraDiagram is not found
+What to do about the line diagram renderer. `package` is the name
+`SPARLECTRA_LINE_DIAGRAM` gives ([`line_diagram_setting`](@ref)), `""` for
+none. `state` is `:off` (no name), `:absent` (the named package is not found
 through the load path) or `:installed`; for `:installed` the fields `root`
 (package directory), `entry` (its source file), `version` (from its project
-file, `"unknown"` without one) and `uuid` are set, otherwise they are empty.
+file, `"unknown"` without one) and `uuid` (from its project file, `nothing`
+without one) are set, otherwise they are empty and `uuid` is `nothing`.
 
-"Installed" means `Base.find_package("SparlectraDiagram")` finds it through
-the normal load path: the default environment `@v#.#`, or an environment
-stacked in with `JULIA_LOAD_PATH`. `finder` is the seam for a test: it takes
-the package name and returns the source file or `nothing`.
+"Installed" means `Base.find_package(<name>)` finds it through the normal
+load path: the active environment, the default environment `@v#.#`, or an
+environment stacked in with `JULIA_LOAD_PATH`. `finder` is the seam for a
+test: it takes the package name and returns the source file or `nothing`.
 """
 function line_diagram_plan(; env = ENV, finder = Base.find_package, io::IO = stdout, warn::Bool = true)
-  setting = line_diagram_setting(; env, io, warn)
-  none = (state = setting === :off ? :off : :absent, root = "", entry = "", version = "", uuid = LINE_DIAGRAM_UUID)
+  package = line_diagram_setting(; env, io, warn)
+  none = (state = isempty(package) ? :off : :absent, package = package, root = "", entry = "", version = "", uuid = nothing)
   # off: the finder is not even asked, so an installed copy is never touched
-  setting === :off && return none
-  entry = finder(LINE_DIAGRAM_PACKAGE)
+  isempty(package) && return none
+  entry = finder(package)
   entry === nothing && return none
   # the entry file of a package is <root>/src/<name>.jl
   root = dirname(dirname(abspath(String(entry))))
   version, uuid = _line_diagram_project(root)
-  return (state = :installed, root = root, entry = String(entry), version = version, uuid = uuid)
+  return (state = :installed, package = package, root = root, entry = String(entry), version = version, uuid = uuid)
 end
+
+# the line of a start and of a build without a package name
+const _LINE_DIAGRAM_OFF_LINE = "line diagram: off ($(LINE_DIAGRAM_ENV) names no renderer package)"
 
 """
     line_diagram_build_report(plan, target) -> String
@@ -342,46 +355,50 @@ end
 The one report line of a build: `target` is `"sysimage"` or `"app"`.
 """
 function line_diagram_build_report(plan, target::AbstractString)::String
-  plan.state === :off && return "line diagram: off ($(LINE_DIAGRAM_ENV)=off)"
-  plan.state === :absent && return "line diagram: SparlectraDiagram not installed, the $(target) has no renderer"
-  return "line diagram: SparlectraDiagram $(plan.version) goes into the $(target)"
+  plan.state === :off && return _LINE_DIAGRAM_OFF_LINE
+  plan.state === :absent && return "line diagram: $(plan.package) not installed, the $(target) has no renderer"
+  return "line diagram: $(plan.package) $(plan.version) goes into the $(target)"
 end
 
 """
     line_diagram_meta(plan) -> Dict{String,Any}
 
 The keys a sysimage build adds to `sysimage_meta.toml`: `line_diagram` is
-`included`, `not installed` or `off`; an included copy also records
+`included`, `not installed` or `off`; `line_diagram_package` names the
+package when there is a name; an included copy also records
 `line_diagram_version` and `line_diagram_root`, which
 [`line_diagram_image_problem`](@ref) compares with the installed copy.
 """
 function line_diagram_meta(plan)::Dict{String,Any}
-  plan.state === :installed || return Dict{String,Any}("line_diagram" => plan.state === :off ? "off" : "not installed")
-  return Dict{String,Any}("line_diagram" => "included", "line_diagram_version" => plan.version, "line_diagram_root" => plan.root)
+  plan.state === :off && return Dict{String,Any}("line_diagram" => "off")
+  plan.state === :absent && return Dict{String,Any}("line_diagram" => "not installed", "line_diagram_package" => plan.package)
+  return Dict{String,Any}("line_diagram" => "included", "line_diagram_package" => plan.package, "line_diagram_version" => plan.version, "line_diagram_root" => plan.root)
 end
 
 """
     line_diagram_image_problem(image; plan = nothing) -> Union{Nothing,String}
 
-A short reason when the image carries a SparlectraDiagram that does not
+A short reason when the image carries a renderer package that does not
 match the current state, otherwise `nothing`. Only an image whose metadata
 records `line_diagram = "included"` is judged; such an image is outdated
-when SparlectraDiagram is no longer installed, when the installed copy has
-another version or another directory, or when one of its source files is
-newer than the image. The variable set to `off` is not a reason: the start
+when `SPARLECTRA_LINE_DIAGRAM` names another package than the one it
+carries (an image without a recorded name counts as another package), when
+that package is no longer installed, when the installed copy has another
+version or another directory, or when one of its source files is newer than
+the image. No name (unset, empty, `off`) is not a reason: the start
 switches the renderer of the image off (`load_line_diagram`), and the image
-stays usable, so a start with `off` (to see the info box, for example) does
-not throw away an image that took minutes to build. The
+stays usable, so a start without the renderer (to see the info box, for
+example) does not throw away an image that took minutes to build. The
 module inside the image is the one every process on that image uses, so an
-edited or replaced copy would never be seen: the same lesson as the
-`src/` check of `sysimage_problem`.
+edited or replaced copy would never be seen: the same lesson as the `src/`
+check of `sysimage_problem`.
 
-The opposite direction (an image built without it, SparlectraDiagram
-installed now) is not a defect: the start loads it on top of the image and
-its report line says that a rebuild puts it in.
+The opposite direction (an image built without a renderer, the named
+package installed now) is not a defect: the start loads it on top of the
+image and its report line says that a rebuild puts it in.
 
-`plan` defaults to `line_diagram_plan(warn = false)`; the warning about an
-unknown value belongs to the load, which follows.
+`plan` defaults to `line_diagram_plan(warn = false)`; the notice about an
+unusable value belongs to the load, which follows.
 """
 function line_diagram_image_problem(image::AbstractString; plan = nothing)::Union{Nothing,String}
   meta_path = sysimage_meta_path(image)
@@ -395,14 +412,16 @@ function line_diagram_image_problem(image::AbstractString; plan = nothing)::Unio
   end
   get(meta, "line_diagram", "") == "included" || return nothing
   current = plan === nothing ? line_diagram_plan(; warn = false) : plan
-  # off: load_line_diagram switches the image's renderer off; the image
+  # no name: load_line_diagram switches the image's renderer off; the image
   # itself is fine
   current.state === :off && return nothing
-  current.state === :absent && return "the sysimage contains SparlectraDiagram, which is no longer installed"
+  carried = string(get(meta, "line_diagram_package", ""))
+  carried == current.package || return "the sysimage contains $(isempty(carried) ? "a renderer without a recorded name" : carried), $(LINE_DIAGRAM_ENV) names $(current.package)"
+  current.state === :absent && return "the sysimage contains $(carried), which is no longer installed"
   built = string(get(meta, "line_diagram_version", ""))
-  built == current.version || return "the sysimage contains SparlectraDiagram $(built), the installed one is $(current.version)"
+  built == current.version || return "the sysimage contains $(carried) $(built), the installed one is $(current.version)"
   recorded = string(get(meta, "line_diagram_root", ""))
-  _comparable_dir(recorded) == _comparable_dir(current.root) || return "the sysimage contains SparlectraDiagram from $(recorded), the installed one is in $(current.root)"
+  _comparable_dir(recorded) == _comparable_dir(current.root) || return "the sysimage contains $(carried) from $(recorded), the installed one is in $(current.root)"
   # an edit of the developed copy: the same mtime rule as for src/
   src = joinpath(current.root, "src")
   if isdir(src)
@@ -429,8 +448,8 @@ function _renderer_registered()::Bool
   return Base.invokelatest(Base.invokelatest(getglobal, lib, :layout_renderer)) !== nothing
 end
 
-# remove the registered renderer: the variable says off, but the image this
-# process runs on carries SparlectraDiagram and its __init__ registered it
+# remove the registered renderer: the variable names no package, but the
+# image this process runs on carries one and its __init__ registered it
 function _switch_off_renderer()
   lib = _loaded_sparlectra()
   lib === nothing && return nothing
@@ -438,25 +457,42 @@ function _switch_off_renderer()
   return nothing
 end
 
+# The PkgId of the planned package: with the UUID of its project file, or by
+# name alone for a copy without one.
+_line_diagram_pkgid(plan) = plan.uuid === nothing ? Base.PkgId(plan.package) : Base.PkgId(plan.uuid, plan.package)
+
 # Base.require with the PkgId runs the package's __init__, which registers
 # the renderer. On a sysimage that carries the package this returns at once.
-_require_line_diagram(plan) = Base.require(Base.PkgId(plan.uuid, LINE_DIAGRAM_PACKAGE))
+_require_line_diagram(plan) = Base.require(_line_diagram_pkgid(plan))
 
-# the version of a module that is loaded already (inside the sysimage)
-function _loaded_line_diagram_version()::String
-  id = Base.PkgId(LINE_DIAGRAM_UUID, LINE_DIAGRAM_PACKAGE)
-  v = Base.root_module_exists(id) ? Base.pkgversion(Base.root_module(id)) : nothing
+# The module of the planned package when it is loaded already (inside the
+# sysimage), otherwise nothing. An installed copy is matched by its PkgId; a
+# package that is not installed (the image brought its own copy) by name.
+function _loaded_line_diagram(plan)::Union{Nothing,Module}
+  if plan.state === :installed
+    id = _line_diagram_pkgid(plan)
+    return Base.root_module_exists(id) ? Base.root_module(id) : nothing
+  end
+  for m in Base.loaded_modules_array()
+    String(nameof(m)) == plan.package && return m
+  end
+  return nothing
+end
+
+# the version of a loaded module, "unknown" without one
+function _module_version(m::Module)::String
+  v = Base.pkgversion(m)
   return v === nothing ? "unknown" : string(v)
 end
 
 """
     load_line_diagram(; plan = nothing, io = stdout, ...) -> Symbol
 
-Load SparlectraDiagram when the plan says so, so that its `__init__`
-registers the renderer with Sparlectra, and print exactly one report line
-on `io`. Called by `start_webui.jl` after `using SparlectraApp`, on the plain
-start and in the process relaunched on the sysimage. Returns `:loaded`,
-`:absent`, `:off` or `:failed`.
+Load the renderer package `SPARLECTRA_LINE_DIAGRAM` names when the plan says
+so, so that its `__init__` registers the renderer with Sparlectra, and print
+exactly one report line on `io`. Called by `start_webui.jl` after
+`using SparlectraApp`, on the plain start and in the process relaunched on
+the sysimage. Returns `:loaded`, `:absent`, `:off` or `:failed`.
 
 A load error never stops the start: its text goes into the report line and
 the Web UI starts without a renderer, so the Line diagram button shows its
@@ -466,28 +502,35 @@ way.
 The keywords after `io` are the seams of a test: `loader(plan)` loads the
 package, `registered()` tells whether a renderer is registered afterwards,
 `switch_off()` removes a renderer the image registered, `preloaded` says
-whether the package was loaded before this call (it is part of the image),
-and `on_image` whether this process runs on a sysimage.
+whether the package was loaded before this call (it is part of the image;
+default: the named module is loaded, and without a name a renderer is
+registered already), and `on_image` whether this process runs on a sysimage.
 """
 function load_line_diagram(; plan = nothing, io::IO = stdout, loader = _require_line_diagram, registered = _renderer_registered,
-                           switch_off = _switch_off_renderer,
-                           preloaded::Bool = Base.root_module_exists(Base.PkgId(LINE_DIAGRAM_UUID, LINE_DIAGRAM_PACKAGE)),
+                           switch_off = _switch_off_renderer, preloaded::Union{Nothing,Bool} = nothing,
                            on_image::Bool = running_on_sysimage())::Symbol
   current = plan === nothing ? line_diagram_plan(; io) : plan
   if current.state === :off
-    # The managed image or one given with -J can carry it here; its
-    # __init__ registered the renderer already, so it is switched off again.
-    preloaded && switch_off()
-    println(io, "line diagram: off (", LINE_DIAGRAM_ENV, "=off)", preloaded ? "; the renderer of the sysimage is switched off" : "")
+    # The managed image or one given with -J can carry a renderer built in
+    # while the variable named it; its __init__ registered it already, so it
+    # is switched off again. Without a name, "the image carries one" is "a
+    # renderer is registered before anything was loaded here".
+    carried = preloaded === nothing ? registered() : preloaded
+    carried && switch_off()
+    println(io, _LINE_DIAGRAM_OFF_LINE, carried ? "; the renderer of the sysimage is switched off" : "")
     return :off
   end
+  name = current.package
+  module_before = _loaded_line_diagram(current)
+  was_loaded = preloaded === nothing ? module_before !== nothing : preloaded
   if current.state === :absent
-    if preloaded
+    if was_loaded
       # again only an image given from outside: it brought its own copy
-      println(io, "line diagram: SparlectraDiagram ", _loaded_line_diagram_version(), " loaded from the sysimage (not installed)")
+      version = module_before === nothing ? "unknown" : _module_version(module_before)
+      println(io, "line diagram: ", name, " ", version, " loaded from the sysimage (not installed)")
       return :loaded
     end
-    println(io, "line diagram: SparlectraDiagram not installed, the Line diagram button shows a note")
+    println(io, "line diagram: ", name, " not installed, the Line diagram button shows a note")
     return :absent
   end
   try
@@ -496,17 +539,17 @@ function load_line_diagram(; plan = nothing, io::IO = stdout, loader = _require_
     # never a silent catch: the error text goes into the one report line,
     # blanks and line breaks of a long precompile error folded into spaces
     text = replace(first(sprint(showerror, err), 300), r"\s+" => " ")
-    println(io, "line diagram: SparlectraDiagram ", current.version, " failed to load (", text, "); the Line diagram button shows a note")
+    println(io, "line diagram: ", name, " ", current.version, " failed to load (", text, "); the Line diagram button shows a note")
     return :failed
   end
   if !registered()
-    println(io, "line diagram: SparlectraDiagram ", current.version, " loaded but registered no renderer; the Line diagram button shows a note")
+    println(io, "line diagram: ", name, " ", current.version, " loaded but registered no renderer; the Line diagram button shows a note")
     return :failed
   end
   # loaded on top of a sysimage that does not contain it: works, but the
   # first drawing compiles; a rebuild puts it into the image
-  note = on_image && !preloaded ? " (not in the sysimage; --rebuild-sysimage puts it in)" : ""
-  println(io, "line diagram: SparlectraDiagram ", current.version, " loaded", note)
+  note = on_image && !was_loaded ? " (not in the sysimage; --rebuild-sysimage puts it in)" : ""
+  println(io, "line diagram: ", name, " ", current.version, " loaded", note)
   return :loaded
 end
 
@@ -795,7 +838,7 @@ end
 
 # The verdict of the launcher on an image of this checkout: the checks shared
 # with the Web UI's Sysimage page first (sysimage_problem, kept identical to
-# SparlectraApp.webui_sysimage_problem), then the SparlectraDiagram record,
+# SparlectraApp.webui_sysimage_problem), then the line diagram record,
 # which only the launcher judges. Kept apart so the parity of the first two
 # stays exact.
 function _image_verdict(image::AbstractString, project_dir::AbstractString, line_diagram)::Union{Nothing,String}
@@ -818,7 +861,7 @@ build and relaunch through the fresh one. `--rebuild-sysimage` builds even
 when the current image is fine. An image whose metadata names another
 project directory (`foreign_sysimage_owner`) is neither used nor removed;
 the build question says that a build replaces it. An image that carries a
-SparlectraDiagram the current state does not match
+renderer package the current state does not match
 ([`line_diagram_image_problem`](@ref)) counts as outdated. Returns `nothing`
 when the caller should just continue in this process.
 """

@@ -33,11 +33,12 @@
 #          Sparlectra.buildSysimage() one-liner, which runs this script in
 #          a child process.
 #
-#          The line diagram renderer SparlectraDiagram goes into the image
-#          when it is installed and SPARLECTRA_LINE_DIAGRAM is not `off`
-#          (decision in tools/sysimage_launcher.jl, one report line on the
-#          console); otherwise the build removes it from the shared build
-#          environment. sysimage_meta.toml records which copy the image holds.
+#          The line diagram renderer goes into the image when
+#          SPARLECTRA_LINE_DIAGRAM names an installed package (decision in
+#          tools/sysimage_launcher.jl, one report line on the console);
+#          otherwise the build removes a renderer an earlier build left in
+#          the shared build environment. sysimage_meta.toml records which
+#          package and copy the image holds.
 
 const _REPO_ROOT = normpath(joinpath(@__DIR__, ".."))
 const _BUILD_ENV = "sparlectra-sysimage-build"
@@ -245,7 +246,7 @@ end
 # and fails with a ResolverError (seen with an environment from a 0.40.1
 # checkout and a 0.42.0 clone). One call replaces both at once.
 # `extra` are further package directories that go into the same call: the
-# line diagram renderer SparlectraDiagram when it is installed. It depends on
+# line diagram renderer package when it goes into the image. It depends on
 # Sparlectra with its own compat bound, so it belongs into the one resolve
 # for the same reason as the application.
 function _develop_checkout(pkgm::Module, root::AbstractString; extra::Vector{String} = String[])
@@ -258,18 +259,32 @@ function _develop_checkout(pkgm::Module, root::AbstractString; extra::Vector{Str
 end
 
 # The build environment is shared by every build of this user, so a former
-# build may have put SparlectraDiagram into it. A build that leaves it out
-# (not installed, or SPARLECTRA_LINE_DIAGRAM=off) removes it first: left in
+# build may have put a renderer package into it. A build removes every one it
+# does not take (none named, not installed, or another name) first: left in
 # place it would still resolve against the library and could block the
-# develop of a newer checkout through its compat bound. The check reads the
-# project file of the active (build) environment; Pkg is not asked twice.
-function _remove_line_diagram!(pkgm::Module)
+# develop of a newer checkout through its compat bound. The application has
+# no name for such a package, so it is recognised by what the builds put
+# there: a direct dependency developed by path (`path` in its manifest
+# entry) that is neither the application nor one of the library folders.
+# The check reads the project and manifest files of the active (build)
+# environment; Pkg is not asked twice.
+function _remove_line_diagram!(pkgm::Module, keep::AbstractString)
   project = Base.active_project()
   (project !== nothing && isfile(project)) || return nothing
+  manifest = joinpath(dirname(project), "Manifest.toml")
+  isfile(manifest) || return nothing
   deps = get(SysimageLauncher.TOML.parsefile(project), "deps", Dict{String,Any}())
-  haskey(deps, SysimageLauncher.LINE_DIAGRAM_PACKAGE) || return nothing
-  println("removing SparlectraDiagram from the build environment (left there by an earlier build)")
-  Base.invokelatest(pkgm.rm, SysimageLauncher.LINE_DIAGRAM_PACKAGE)
+  entries = get(SysimageLauncher.TOML.parsefile(manifest), "deps", Dict{String,Any}())
+  own = Set(["SparlectraApp", "Sparlectra", "SparlectraAdapters"])
+  leftovers = String[]
+  for name in sort!(collect(keys(deps)))
+    (name == keep || name in own) && continue
+    entry = get(entries, name, nothing)
+    entry isa AbstractVector && !isempty(entry) && haskey(first(entry), "path") && push!(leftovers, name)
+  end
+  isempty(leftovers) && return nothing
+  println("removing ", join(leftovers, ", "), " from the build environment (a line diagram renderer left there by an earlier build)")
+  Base.invokelatest(pkgm.rm, leftovers)
   return nothing
 end
 
@@ -284,7 +299,7 @@ function _prepare_build_env(pkgm::Module, line_diagram)::Bool
   # this activation: from here on the build environment itself is on the
   # load path and would find a copy an earlier build left there)
   with_diagram = line_diagram.state === :installed
-  with_diagram || _remove_line_diagram!(pkgm)
+  _remove_line_diagram!(pkgm, with_diagram ? line_diagram.package : "")
   extra = with_diagram ? [line_diagram.root] : String[]
   # match how the script was invoked: from a checkout the application itself
   # is developed into the build environment, with the library folders of the
@@ -294,14 +309,14 @@ function _prepare_build_env(pkgm::Module, line_diagram)::Bool
   if in_checkout
     println("developing SparlectraApp from ", _REPO_ROOT)
     foreach(dir -> println("developing ", basename(dir), " from ", dir), _LIBRARY_DIRS)
-    with_diagram && println("developing SparlectraDiagram ", line_diagram.version, " from ", line_diagram.root)
+    with_diagram && println("developing ", line_diagram.package, " ", line_diagram.version, " from ", line_diagram.root)
     _develop_checkout(pkgm, _REPO_ROOT; extra = vcat(_LIBRARY_DIRS, extra))
   else
     println("adding the released SparlectraApp package")
     Base.invokelatest(pkgm.add, "SparlectraApp")
-    # SparlectraDiagram is not registered: it comes by path, as installed
+    # the renderer comes by path, as installed (it need not be registered)
     if with_diagram
-      println("developing SparlectraDiagram ", line_diagram.version, " from ", line_diagram.root)
+      println("developing ", line_diagram.package, " ", line_diagram.version, " from ", line_diagram.root)
       Base.invokelatest(pkgm.develop, Base.invokelatest(pkgm.PackageSpec; path = line_diagram.root))
     end
   end
@@ -368,8 +383,9 @@ Add what the image holds of the line diagram renderer to the metadata
 written by `write_sysimage_meta` (keys from
 `SysimageLauncher.line_diagram_meta`). The launcher compares them with the
 installed copy before every start (`line_diagram_image_problem`): an image
-with an outdated or removed SparlectraDiagram, or with one while
-SPARLECTRA_LINE_DIAGRAM=off, is not used.
+with an outdated or removed renderer package, or with another package than
+SPARLECTRA_LINE_DIAGRAM names, is not used; with the variable unset or `off`
+it stays usable and the start switches its renderer off.
 """
 function _record_line_diagram(meta_path::AbstractString, line_diagram)
   meta = SysimageLauncher.TOML.parsefile(meta_path)
@@ -442,7 +458,7 @@ function _run_build(line_diagram)
   # the main workload ("workload done") still marks the end of the trace for
   # the progress line.
   if line_diagram.state === :installed
-    push!(packages, SysimageLauncher.LINE_DIAGRAM_PACKAGE)
+    push!(packages, line_diagram.package)
     pushfirst!(workload, joinpath(@__DIR__, "sysimage_workload_line_diagram.jl"))
   end
   _set_step(2, "tracing the interactive paths")

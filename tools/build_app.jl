@@ -23,9 +23,9 @@
 #          Library users call this through Sparlectra.buildApp(); the app
 #          is built locally and is NOT a distribution artifact.
 #          No cross-compilation: build on the OS you target.
-#          The line diagram renderer SparlectraDiagram goes into the app
-#          when it is installed and SPARLECTRA_LINE_DIAGRAM is not `off`
-#          (decision in tools/sysimage_launcher.jl, one report line).
+#          The line diagram renderer goes into the app when
+#          SPARLECTRA_LINE_DIAGRAM names an installed package (decision in
+#          tools/sysimage_launcher.jl, one report line).
 
 const _BUILD_ENV = "sparlectra-sysimage-build"
 const _DRY_RUN = "--dry-run" in ARGS
@@ -44,8 +44,8 @@ function _log(msg::AbstractString)
   flush(stdout)
 end
 
-# The launcher module owns the line diagram decision (SparlectraDiagram,
-# SPARLECTRA_LINE_DIAGRAM) on plain Base, shared with the start and the
+# The launcher module owns the line diagram decision (the package
+# SPARLECTRA_LINE_DIAGRAM names) on plain Base, shared with the start and the
 # sysimage build. Base.include with an explicit module, as in
 # tools/build_sysimage.jl, so a test can include this script into any module.
 Base.include(@__MODULE__, joinpath(@__DIR__, "sysimage_launcher.jl"))
@@ -62,13 +62,13 @@ const _TARGET = _arg("target", "")
 # The generated app package: a tiny wrapper whose julia_main dispatches the
 # CLI. The user script variant embeds the script SOURCE as a string, so the
 # built app needs no loose files next to the binary.
-# `line_diagram = true` adds `using SparlectraDiagram` to the generated module:
-# its __init__ then registers the renderer at every start of the executable.
-# The line is generated here, at build time, so the app module carries no
-# condition about it.
-function _write_app_package(appdir::String; flavor::Symbol, script::String, line_diagram::Bool = false)
+# `line_diagram` names the renderer package, `""` for none; a name adds
+# `using <name>` to the generated module: its __init__ then registers the
+# renderer at every start of the executable. The line is generated here, at
+# build time, so the app module carries no condition about it.
+function _write_app_package(appdir::String; flavor::Symbol, script::String, line_diagram::AbstractString = "")
   mkpath(joinpath(appdir, "src"))
-  diagram_block = line_diagram ? "using SparlectraDiagram\n" : ""
+  diagram_block = isempty(line_diagram) ? "" : string("using ", line_diagram, "\n")
   script_block = ""
   if !isempty(script)
     content = read(script, String)
@@ -514,7 +514,7 @@ function main()
 
   appdir = mktempdir(; prefix = "sparlectra_app_")
   _log("generating the app package in $(appdir) (flavor $(flavor))")
-  _write_app_package(appdir; flavor = flavor, script = script, line_diagram = with_diagram)
+  _write_app_package(appdir; flavor = flavor, script = script, line_diagram = with_diagram ? line_diagram.package : "")
   # resolve the app's dependencies against THIS checkout/installation; the
   # APSLF solver arrives with Sparlectra (required dependency), so the app
   # itself declares nothing extra
@@ -523,8 +523,8 @@ function main()
   # checkout, but several calls are the pattern that fails in a reused one
   Base.invokelatest(pkgm.activate, appdir)
   specs = [Base.invokelatest(pkgm.PackageSpec; path = dir) for dir in vcat([_REPO_ROOT], _LIBRARY_DIRS)]
-  # SparlectraDiagram (not registered) comes by path in the same call: it
-  # depends on Sparlectra and resolves against this checkout
+  # the renderer package comes by path in the same call (it need not be
+  # registered): it depends on Sparlectra and resolves against this checkout
   with_diagram && push!(specs, Base.invokelatest(pkgm.PackageSpec; path = line_diagram.root))
   Base.invokelatest(pkgm.develop, specs)
   # the module of the app loads the library and the adapters, so both are

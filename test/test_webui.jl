@@ -1441,156 +1441,286 @@ function run_webui_fast_tests()
         end)() end
 
         @testset "line diagram renderer decision (SPARLECTRA_LINE_DIAGRAM)" begin (function ()
-            # SparlectraDiagram draws the layout, and Sparlectra does not depend
-            # on it. tools/sysimage_launcher.jl decides for the start and both
-            # builds whether it is used: the variable, the lookup through the
-            # load path, one report line, and the record in the image metadata.
-            # Lookup, load and registration are injected here, so the result
-            # does not depend on what this machine has installed.
+            # A separate renderer package draws the layout; neither Sparlectra
+            # nor the application depends on one or knows one by name.
+            # tools/sysimage_launcher.jl decides for the start and both builds
+            # whether one is used: the name in the variable, the lookup through
+            # the load path, one report line, and the record in the image
+            # metadata. The renderer here is the invented package FakeRenderer
+            # in a temporary package folder on the load path: the real lookup
+            # finds it, the real load runs with a temporary depot first (its
+            # compile cache never reaches the depot of the user), and the
+            # failure paths use stand-ins for load and registration.
             launcher = Module(:LineDiagramLauncherUnderTest)
             Base.include(launcher, joinpath(SparlectraApp.SPARLECTRA_APP_ROOT, "tools", "sysimage_launcher.jl"))
             # invokelatest for the binding and the calls: the module was included
             # at run time, in a newer world than this function (Julia 1.12)
             SL = Base.invokelatest(getfield, launcher, :SysimageLauncher)
             slk(name, args...; kw...) = Base.invokelatest(Base.invokelatest(getfield, SL, name), args...; kw...)
+            warned_once = Base.invokelatest(getfield, SL, :_LINE_DIAGRAM_WARNED)
             mktempdir() do tmp
-                # a stand-in package directory with its project file, and two
-                # finders in place of Base.find_package
-                root = joinpath(tmp, "SparlectraDiagram")
+                # the stand-in renderer package: a project file with name, UUID
+                # and version, and a module whose __init__ registers a renderer
+                # with Sparlectra as a renderer package does. It reaches the
+                # library through the loaded module, so it needs no environment
+                # of its own.
+                pkgs = joinpath(tmp, "pkgs")
+                root = joinpath(pkgs, "FakeRenderer")
                 mkpath(joinpath(root, "src"))
-                entry = joinpath(root, "src", "SparlectraDiagram.jl")
-                write(entry, "module SparlectraDiagram end\n")
-                write(joinpath(root, "Project.toml"), "name = \"SparlectraDiagram\"\nuuid = \"1324b3cb-b8bd-4b2b-8738-0a915b550687\"\nversion = \"0.1.0\"\n")
-                found = name -> name == "SparlectraDiagram" ? entry : nothing
+                entry = joinpath(root, "src", "FakeRenderer.jl")
+                fake_uuid = "8f6b3a52-1c0e-4d7a-9b2e-5a4c3d2e1f00"
+                write(joinpath(root, "Project.toml"), "name = \"FakeRenderer\"\nuuid = \"$(fake_uuid)\"\nversion = \"0.3.1\"\n")
+                write(entry, """
+                    module FakeRenderer
+                    function __init__()
+                        lib = Base.root_module(Base.PkgId(Base.UUID("31ce9bba-fd9d-44a1-b005-f5f509afda38"), "Sparlectra"))
+                        Base.invokelatest(lib.register_layout_renderer!, (net; diagram = 1, width = 800) -> "<svg data-renderer=\\"FakeRenderer\\"></svg>")
+                    end
+                    end
+                    """)
                 not_found = name -> nothing
                 env(v) = Dict("SPARLECTRA_LINE_DIAGRAM" => v)
-
-                # the setting: unset, empty and auto in any spelling are auto,
-                # off is off, and none of them prints anything
-                quiet = IOBuffer()
-                @test slk(:line_diagram_setting; env = Dict{String,String}(), io = quiet) === :auto
-                for v in ("", "auto", " AUTO ")
-                    @test slk(:line_diagram_setting; env = env(v), io = quiet) === :auto
-                end
-                @test slk(:line_diagram_setting; env = env("off"), io = quiet) === :off
-                @test slk(:line_diagram_setting; env = env("Off"), io = quiet) === :off
-                @test isempty(take!(quiet))
-                # an unknown value: one warning line per process, then auto
-                warned = IOBuffer()
-                @test slk(:line_diagram_setting; env = env("maybe"), io = warned) === :auto
-                @test slk(:line_diagram_setting; env = env("maybe"), io = warned) === :auto
-                text = String(take!(warned))
-                @test count('\n', text) == 1
-                @test occursin("SPARLECTRA_LINE_DIAGRAM=\"maybe\" is neither auto nor off; treated as auto", text)
-
-                # the plan: installed with root and version, absent, and off,
-                # which does not even ask the finder
-                installed = slk(:line_diagram_plan; env = env("auto"), finder = found)
-                @test installed.state === :installed
-                @test installed.root == root && installed.entry == entry && installed.version == "0.1.0"
-                absent = slk(:line_diagram_plan; env = env("auto"), finder = not_found)
-                @test absent.state === :absent
-                off = slk(:line_diagram_plan; env = env("off"), finder = name -> error("the finder must not be asked"))
-                @test off.state === :off
-
-                # the report line of a build, one per plan
-                @test slk(:line_diagram_build_report, installed, "sysimage") == "line diagram: SparlectraDiagram 0.1.0 goes into the sysimage"
-                @test slk(:line_diagram_build_report, installed, "app") == "line diagram: SparlectraDiagram 0.1.0 goes into the app"
-                @test slk(:line_diagram_build_report, absent, "sysimage") == "line diagram: SparlectraDiagram not installed, the sysimage has no renderer"
-                @test slk(:line_diagram_build_report, absent, "app") == "line diagram: SparlectraDiagram not installed, the app has no renderer"
-                @test slk(:line_diagram_build_report, off, "app") == "line diagram: off (SPARLECTRA_LINE_DIAGRAM=off)"
-
-                # the report line of a start and its result; the load, the
-                # registration check and the switch-off are recorded stand-ins
-                switched = Ref(false)
-                start_line(plan; loader = p -> nothing, registered = () -> true, preloaded = false, on_image = false) = begin
-                    io = IOBuffer()
-                    r = slk(:load_line_diagram; plan, io, loader, registered, switch_off = () -> (switched[] = true), preloaded, on_image)
-                    (r, String(take!(io)))
-                end
-                loaded_ids = String[]
-                @test start_line(installed; loader = p -> push!(loaded_ids, string(p.uuid))) == (:loaded, "line diagram: SparlectraDiagram 0.1.0 loaded\n")
-                @test loaded_ids == ["1324b3cb-b8bd-4b2b-8738-0a915b550687"]
-                @test start_line(absent) == (:absent, "line diagram: SparlectraDiagram not installed, the Line diagram button shows a note\n")
-                @test start_line(off) == (:off, "line diagram: off (SPARLECTRA_LINE_DIAGRAM=off)\n")
-                @test !switched[]
-                # a load error is one line with the error text, never an exception
-                # and never silent; line breaks of the text become spaces
-                @test start_line(installed; loader = p -> error("broken\ncopy")) == (:failed, "line diagram: SparlectraDiagram 0.1.0 failed to load (broken copy); the Line diagram button shows a note\n")
-                # loaded, but nothing registered: reported as well
-                r, line = start_line(installed; registered = () -> false)
-                @test r === :failed && occursin("loaded but registered no renderer", line)
-                # loaded on top of an image without it, and from an image with it
-                @test start_line(installed; on_image = true)[2] == "line diagram: SparlectraDiagram 0.1.0 loaded (not in the sysimage; --rebuild-sysimage puts it in)\n"
-                @test start_line(installed; on_image = true, preloaded = true)[2] == "line diagram: SparlectraDiagram 0.1.0 loaded\n"
-                # off on an image given from outside that carries it: switched off
-                r, line = start_line(off; preloaded = true, on_image = true)
-                @test r === :off && switched[]
-                @test line == "line diagram: off (SPARLECTRA_LINE_DIAGRAM=off); the renderer of the sysimage is switched off\n"
-
-                # the record in sysimage_meta.toml and the verdict on it
-                @test slk(:line_diagram_meta, absent) == Dict{String,Any}("line_diagram" => "not installed")
-                @test slk(:line_diagram_meta, off) == Dict{String,Any}("line_diagram" => "off")
-                @test slk(:line_diagram_meta, installed) == Dict{String,Any}("line_diagram" => "included", "line_diagram_version" => "0.1.0", "line_diagram_root" => root)
-                img = joinpath(tmp, "image", "sparlectra.so")
-                meta = joinpath(tmp, "image", "sysimage_meta.toml")
-                mkpath(dirname(img))
-                write(img, "not a real image")
-                # TOML basic strings take the escapes of repr (backslashes on Windows)
-                record(plan) = join(("$(k) = $(repr(v))" for (k, v) in slk(:line_diagram_meta, plan)), "\n") * "\n"
-                problem(plan) = slk(:line_diagram_image_problem, img; plan)
-                # an image built before the record, or built without the
-                # renderer, is not judged: the start loads it on top and says so
-                write(meta, "julia_version = \"$(VERSION)\"\n")
-                @test problem(installed) === nothing
-                write(meta, record(absent))
-                @test problem(installed) === nothing
-                write(meta, record(off))
-                @test problem(installed) === nothing
-                # an image with it: fine while the installed copy matches and
-                # with off (the start switches its renderer off), outdated after
-                # removal, another version, another directory or an edit of its
-                # sources (mtime resolution can be a second)
-                write(meta, record(installed))
-                touch(img)
-                @test problem(installed) === nothing
-                @test problem(off) === nothing
-                @test problem(absent) == "the sysimage contains SparlectraDiagram, which is no longer installed"
-                @test problem(merge(installed, (version = "0.2.0",))) == "the sysimage contains SparlectraDiagram 0.1.0, the installed one is 0.2.0"
-                @test occursin("the installed one is in $(tmp)", problem(merge(installed, (root = tmp,))))
-                sleep(1.1)
-                touch(entry)
-                @test problem(installed) == "the sysimage is older than $(joinpath(root, "src"))"
-
-                # the decision of the start: a valid image whose renderer record
-                # no longer matches is outdated like any other; answered no, it
-                # is removed and the start goes on without it. With off the
-                # image is kept and used.
-                proj = joinpath(tmp, "proj")
-                mkpath(joinpath(proj, "src"))
-                manifest = joinpath(proj, "Manifest.toml")
-                write(manifest, "# manifest fixture\n")
-                sha = bytes2hex(open(SHA.sha256, manifest))
-                valid = string("julia_version = \"", VERSION, "\"\nmanifest_sha256 = \"", sha, "\"\n")
-                decide(plan) = begin
-                    relaunches = String[]
-                    capture = joinpath(tmp, "decision.txt")
-                    open(capture, "w") do out
-                        redirect_stdout(out) do
-                            slk(:handle_sysimage, String[], "start_webui.jl", proj; image = img, ask = (_...) -> false, relaunch = (image, _...) -> push!(relaunches, String(image)), current_image = "", line_diagram = plan)
-                        end
+                fake_loaded() = any(m -> nameof(m) === :FakeRenderer, Base.loaded_modules_array())
+                push!(LOAD_PATH, pkgs)
+                previous = layout_renderer()
+                try
+                    # the setting: unset, empty and off in any spelling name no
+                    # package, a valid name is taken as written (blanks around it
+                    # dropped), and none of them prints anything
+                    quiet = IOBuffer()
+                    @test slk(:line_diagram_setting; env = Dict{String,String}(), io = quiet) == ""
+                    for v in ("", "off", " OFF ", "Off")
+                        @test slk(:line_diagram_setting; env = env(v), io = quiet) == ""
                     end
-                    (text = read(capture, String), relaunches = relaunches)
+                    @test slk(:line_diagram_setting; env = env("FakeRenderer"), io = quiet) == "FakeRenderer"
+                    @test slk(:line_diagram_setting; env = env(" FakeRenderer "), io = quiet) == "FakeRenderer"
+                    @test isempty(take!(quiet))
+                    # the old `auto`: no name to look for, one notice line per
+                    # process, then no renderer
+                    warned_once[] = false
+                    noted = IOBuffer()
+                    @test slk(:line_diagram_setting; env = env("auto"), io = noted) == ""
+                    @test slk(:line_diagram_setting; env = env(" AUTO "), io = noted) == ""
+                    text = String(take!(noted))
+                    @test count('\n', text) == 1
+                    @test occursin("Note: SPARLECTRA_LINE_DIAGRAM=\"auto\" is no longer used; set it to the name of the renderer package. No renderer is loaded.", text)
+                    # a value that is no package name: one warning line, then no renderer
+                    for v in ("my-renderer", "Fake!", "2D")
+                        warned_once[] = false
+                        warned = IOBuffer()
+                        @test slk(:line_diagram_setting; env = env(v), io = warned) == ""
+                        @test slk(:line_diagram_setting; env = env(v), io = warned) == ""
+                        text = String(take!(warned))
+                        @test count('\n', text) == 1
+                        @test occursin("Warning: SPARLECTRA_LINE_DIAGRAM=$(repr(v)) is not a package name; no renderer is loaded.", text)
+                    end
+                    # warn = false (the image check before the start) stays silent
+                    warned_once[] = false
+                    silent = IOBuffer()
+                    @test slk(:line_diagram_setting; env = env("auto"), io = silent, warn = false) == ""
+                    @test isempty(take!(silent))
+
+                    # the plan through the real lookup (Base.find_package on the
+                    # load path): installed with root, version and UUID from its
+                    # project file; a name that is not installed; and no name,
+                    # which does not even ask the finder
+                    installed = slk(:line_diagram_plan; env = env("FakeRenderer"))
+                    @test installed.state === :installed && installed.package == "FakeRenderer"
+                    @test installed.root == root && installed.entry == entry && installed.version == "0.3.1"
+                    @test installed.uuid == Base.UUID(fake_uuid)
+                    absent = slk(:line_diagram_plan; env = env("NoSuchRenderer"))
+                    @test absent.state === :absent && absent.package == "NoSuchRenderer" && absent.uuid === nothing
+                    refuse = name -> error("the finder must not be asked")
+                    off = slk(:line_diagram_plan; env = Dict{String,String}(), finder = refuse)
+                    @test off.state === :off && off.package == ""
+                    @test slk(:line_diagram_plan; env = env("off"), finder = refuse).state === :off
+                    @test slk(:line_diagram_plan; env = env("auto"), finder = refuse, io = devnull, warn = false).state === :off
+                    @test slk(:line_diagram_plan; env = env("my-renderer"), finder = refuse, io = devnull, warn = false).state === :off
+                    # FakeRenderer, installed but not wanted
+                    @test !fake_loaded()
+
+                    # the report line of a build, one per plan
+                    @test slk(:line_diagram_build_report, installed, "sysimage") == "line diagram: FakeRenderer 0.3.1 goes into the sysimage"
+                    @test slk(:line_diagram_build_report, installed, "app") == "line diagram: FakeRenderer 0.3.1 goes into the app"
+                    @test slk(:line_diagram_build_report, absent, "sysimage") == "line diagram: NoSuchRenderer not installed, the sysimage has no renderer"
+                    @test slk(:line_diagram_build_report, absent, "app") == "line diagram: NoSuchRenderer not installed, the app has no renderer"
+                    @test slk(:line_diagram_build_report, off, "app") == "line diagram: off (SPARLECTRA_LINE_DIAGRAM names no renderer package)"
+
+                    # unset: nothing is loaded, the line says off, and the Line
+                    # diagram button opens the info box
+                    register_layout_renderer!(nothing)
+                    io = IOBuffer()
+                    @test slk(:load_line_diagram; plan = off, io, on_image = false) === :off
+                    @test String(take!(io)) == "line diagram: off (SPARLECTRA_LINE_DIAGRAM names no renderer package)\n"
+                    @test !fake_loaded() && layout_renderer() === nothing
+                    @test occursin("id=\"line-diagram-info\"", SparlectraApp._webui_line_diagram_button("/line_diagram"))
+                    # a name that is not installed: nothing loaded, the info box
+                    @test slk(:load_line_diagram; plan = absent, io, on_image = false) === :absent
+                    @test String(take!(io)) == "line diagram: NoSuchRenderer not installed, the Line diagram button shows a note\n"
+                    @test layout_renderer() === nothing
+
+                    # the start line and its result where load and registration
+                    # fail; stand-ins, recorded
+                    switched = Ref(false)
+                    start_line(plan; loader = p -> nothing, registered = () -> true, preloaded = false, on_image = false) = begin
+                        out = IOBuffer()
+                        r = slk(:load_line_diagram; plan, io = out, loader, registered, switch_off = () -> (switched[] = true), preloaded, on_image)
+                        (r, String(take!(out)))
+                    end
+                    loaded_ids = String[]
+                    @test start_line(installed; loader = p -> push!(loaded_ids, string(Base.invokelatest(getfield, SL, :_line_diagram_pkgid)(p)))) == (:loaded, "line diagram: FakeRenderer 0.3.1 loaded\n")
+                    @test loaded_ids == [string(Base.PkgId(Base.UUID(fake_uuid), "FakeRenderer"))]
+                    @test start_line(off) == (:off, "line diagram: off (SPARLECTRA_LINE_DIAGRAM names no renderer package)\n")
+                    @test !switched[]
+                    # a load error is one line with the error text, never an
+                    # exception and never silent; line breaks become spaces
+                    @test start_line(installed; loader = p -> error("broken\ncopy")) == (:failed, "line diagram: FakeRenderer 0.3.1 failed to load (broken copy); the Line diagram button shows a note\n")
+                    # loaded, but nothing registered: reported as well
+                    r, line = start_line(installed; registered = () -> false)
+                    @test r === :failed && line == "line diagram: FakeRenderer 0.3.1 loaded but registered no renderer; the Line diagram button shows a note\n"
+                    # loaded on top of an image without it, and from an image with it
+                    @test start_line(installed; on_image = true)[2] == "line diagram: FakeRenderer 0.3.1 loaded (not in the sysimage; --rebuild-sysimage puts it in)\n"
+                    @test start_line(installed; on_image = true, preloaded = true)[2] == "line diagram: FakeRenderer 0.3.1 loaded\n"
+                    @test !fake_loaded()
+
+                    # the real load of the installed name: its __init__ registers
+                    # the renderer, the button becomes a link that opens the drawing
+                    depot = mkpath(joinpath(tmp, "depot"))
+                    pushfirst!(DEPOT_PATH, depot)
+                    try
+                        @test slk(:load_line_diagram; plan = installed, io, on_image = false) === :loaded
+                    finally
+                        filter!(!=(depot), DEPOT_PATH)
+                    end
+                    @test String(take!(io)) == "line diagram: FakeRenderer 0.3.1 loaded\n"
+                    @test fake_loaded()
+                    # invokelatest: the renderer was defined after this function started (world age)
+                    @test Base.invokelatest(layout_renderer(), nothing) == "<svg data-renderer=\"FakeRenderer\"></svg>"
+                    @test startswith(SparlectraApp._webui_line_diagram_button("/line_diagram"), "<a class=\"button\" href=\"/line_diagram\"")
+                    # an image given from outside that brought the package while
+                    # the load path no longer has it: found by its name
+                    gone = slk(:line_diagram_plan; env = env("FakeRenderer"), finder = not_found)
+                    @test slk(:load_line_diagram; plan = gone, io, on_image = true) === :loaded
+                    @test String(take!(io)) == "line diagram: FakeRenderer 0.3.1 loaded from the sysimage (not installed)\n"
+                    # no name while a renderer is registered (an image that carries
+                    # one): switched off for real, the info box is back
+                    @test slk(:load_line_diagram; plan = off, io, on_image = true) === :off
+                    @test String(take!(io)) == "line diagram: off (SPARLECTRA_LINE_DIAGRAM names no renderer package); the renderer of the sysimage is switched off\n"
+                    @test layout_renderer() === nothing
+                    @test occursin("id=\"line-diagram-info\"", SparlectraApp._webui_line_diagram_button("/line_diagram"))
+
+                    # the record in sysimage_meta.toml and the verdict on it
+                    @test slk(:line_diagram_meta, absent) == Dict{String,Any}("line_diagram" => "not installed", "line_diagram_package" => "NoSuchRenderer")
+                    @test slk(:line_diagram_meta, off) == Dict{String,Any}("line_diagram" => "off")
+                    @test slk(:line_diagram_meta, installed) == Dict{String,Any}("line_diagram" => "included", "line_diagram_package" => "FakeRenderer", "line_diagram_version" => "0.3.1", "line_diagram_root" => root)
+                    img = joinpath(tmp, "image", "sparlectra.so")
+                    meta = joinpath(tmp, "image", "sysimage_meta.toml")
+                    mkpath(dirname(img))
+                    write(img, "not a real image")
+                    # TOML basic strings take the escapes of repr (backslashes on Windows)
+                    record(plan) = join(("$(k) = $(repr(v))" for (k, v) in slk(:line_diagram_meta, plan)), "\n") * "\n"
+                    problem(plan) = slk(:line_diagram_image_problem, img; plan)
+                    # an image built before the record, or built without the
+                    # renderer, is not judged: the start loads it on top and says so
+                    write(meta, "julia_version = \"$(VERSION)\"\n")
+                    @test problem(installed) === nothing
+                    write(meta, record(absent))
+                    @test problem(installed) === nothing
+                    write(meta, record(off))
+                    @test problem(installed) === nothing
+                    # an image with it: fine while the installed copy matches and
+                    # without a name (the start switches its renderer off);
+                    # outdated for another name, after removal, another version,
+                    # another directory or an edit of its sources (mtime
+                    # resolution can be a second)
+                    write(meta, record(installed))
+                    touch(img)
+                    @test problem(installed) === nothing
+                    @test problem(off) === nothing
+                    @test problem(absent) == "the sysimage contains FakeRenderer, SPARLECTRA_LINE_DIAGRAM names NoSuchRenderer"
+                    @test problem(gone) == "the sysimage contains FakeRenderer, which is no longer installed"
+                    @test problem(merge(installed, (version = "0.4.0",))) == "the sysimage contains FakeRenderer 0.3.1, the installed one is 0.4.0"
+                    @test occursin("the installed one is in $(tmp)", problem(merge(installed, (root = tmp,))))
+                    # a record of an earlier version without the package name
+                    write(meta, "line_diagram = \"included\"\nline_diagram_version = \"0.3.1\"\n")
+                    @test problem(installed) == "the sysimage contains a renderer without a recorded name, SPARLECTRA_LINE_DIAGRAM names FakeRenderer"
+                    write(meta, record(installed))
+                    sleep(1.1)
+                    touch(entry)
+                    @test problem(installed) == "the sysimage is older than $(joinpath(root, "src"))"
+
+                    # the decision of the start: a valid image whose renderer
+                    # record no longer matches is outdated like any other;
+                    # answered no, it is removed and the start goes on without
+                    # it. Without a name the image is kept and used.
+                    proj = joinpath(tmp, "proj")
+                    mkpath(joinpath(proj, "src"))
+                    manifest = joinpath(proj, "Manifest.toml")
+                    write(manifest, "# manifest fixture\n")
+                    sha = bytes2hex(open(SHA.sha256, manifest))
+                    valid = string("julia_version = \"", VERSION, "\"\nmanifest_sha256 = \"", sha, "\"\n")
+                    decide(plan) = begin
+                        relaunches = String[]
+                        capture = joinpath(tmp, "decision.txt")
+                        open(capture, "w") do out
+                            redirect_stdout(out) do
+                                slk(:handle_sysimage, String[], "start_webui.jl", proj; image = img, ask = (_...) -> false, relaunch = (image, _...) -> push!(relaunches, String(image)), current_image = "", line_diagram = plan)
+                            end
+                        end
+                        (text = read(capture, String), relaunches = relaunches)
+                    end
+                    write(meta, valid * record(installed))
+                    touch(img)
+                    @test decide(installed).relaunches == [img]
+                    @test decide(off).relaunches == [img]
+                    @test isfile(img) && isfile(meta)
+                    d = decide(merge(installed, (version = "0.4.0",)))
+                    @test isempty(d.relaunches)
+                    @test occursin("Sysimage: the sysimage contains FakeRenderer 0.3.1, the installed one is 0.4.0.", d.text)
+                    @test !isfile(img) && !isfile(meta)
+
+                    # the sysimage build removes a renderer an earlier build left
+                    # in the shared build environment, unless it takes the same
+                    # one again: recognised as a direct dependency developed by
+                    # path. Real Pkg in a child process on a temporary
+                    # environment, offline; the shared build environment is never
+                    # touched.
+                    envdir = mkpath(joinpath(tmp, "buildenv"))
+                    script = joinpath(SparlectraApp.SPARLECTRA_APP_ROOT, "tools", "build_sysimage.jl")
+                    child = """
+                        using Pkg
+                        sandbox = Module()
+                        redirect_stdout(devnull) do
+                            Base.include(sandbox, $(repr(script)))
+                        end
+                        Pkg.activate($(repr(envdir)); io = devnull)
+                        Pkg.develop(Pkg.PackageSpec(path = $(repr(root))); io = devnull)
+                        Base.invokelatest(sandbox._remove_line_diagram!, Pkg, "FakeRenderer")
+                        println("kept ", haskey(Pkg.project().dependencies, "FakeRenderer"))
+                        Base.invokelatest(sandbox._remove_line_diagram!, Pkg, "")
+                        println("left ", haskey(Pkg.project().dependencies, "FakeRenderer"))
+                        """
+                    child_env = copy(ENV)
+                    child_env["JULIA_PKG_OFFLINE"] = "true"
+                    child_env["JULIA_PKG_PRECOMPILE_AUTO"] = "0"
+                    child_env["JULIA_LOAD_PATH"] = "@:@stdlib"
+                    child_env["SPARLECTRA_SYSIMAGE_DRY_RUN"] = "1"
+                    child_env["SPARLECTRA_LINE_DIAGRAM"] = ""
+                    child_env["XDG_STATE_HOME"] = joinpath(tmp, "state")
+                    child_out = IOBuffer()
+                    cmd = Cmd(`$(joinpath(Sys.BINDIR, Base.julia_exename())) --startup-file=no -e $(child)`; env = child_env, dir = tmp)
+                    ok = success(pipeline(cmd; stdout = child_out, stderr = child_out))
+                    text = String(take!(child_out))
+                    ok || println("      build environment child failed:\n", text)
+                    @test ok
+                    @test occursin("kept true", text)
+                    @test occursin("removing FakeRenderer from the build environment (a line diagram renderer left there by an earlier build)", text)
+                    @test occursin("left false", text)
+                finally
+                    filter!(!=(pkgs), LOAD_PATH)
+                    register_layout_renderer!(previous)
+                    warned_once[] = false
                 end
-                write(meta, valid * record(installed))
-                touch(img)
-                @test decide(installed).relaunches == [img]
-                @test decide(off).relaunches == [img]
-                @test isfile(img) && isfile(meta)
-                d = decide(merge(installed, (version = "0.2.0",)))
-                @test isempty(d.relaunches)
-                @test occursin("Sysimage: the sysimage contains SparlectraDiagram 0.1.0, the installed one is 0.2.0.", d.text)
-                @test !isfile(img) && !isfile(meta)
             end
         end)() end
 
@@ -2494,11 +2624,18 @@ function run_webui_fast_tests()
                 for needle in ("run <casefile>", "se <casefile>", "n1 <casefile>", "convert-measurements <casefile> <v1.csv>", "--config=", "--set key=value", "working directory no longer exists", "APP_BUILT_AT")
                   occursin(needle, src) || error("missing CLI needle " * needle * " in flavor " * string(fl))
                 end
+                occursin("using FakeRenderer", src) && error("renderer line without a renderer in flavor " * string(fl))
+                # a renderer package named by the plan: one generated `using` line
+                Main._write_app_package(d; flavor = fl, script = "", line_diagram = "FakeRenderer")
+                occursin("\\nusing FakeRenderer\\n", read(joinpath(d, "src", "SparlectraExe.jl"), String)) || error("no renderer line in flavor " * string(fl))
               end
               println("GEN_OK")
               """
-            gen_out = read(`$(Base.julia_cmd()) --startup-file=no -e $(gen_code)`, String)
+            # the dry run prints the report line of the app build for the
+            # name the variable gives (an invented one, not installed)
+            gen_out = read(addenv(`$(Base.julia_cmd()) --startup-file=no -e $(gen_code)`, "SPARLECTRA_LINE_DIAGRAM" => "NoSuchRenderer"), String)
             @test occursin("GEN_OK", gen_out)
+            @test occursin("line diagram: NoSuchRenderer not installed, the app has no renderer", gen_out)
             # header start-flavor: native in the test session, :app when the
             # standalone executable stamped its build time into the environment
             @test SparlectraApp.webui_runtime_flavor().kind in (:native, :sysimage)

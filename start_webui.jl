@@ -26,8 +26,8 @@
 #          browser window on this machine, the server runs until it is
 #          stopped, and webui.remote_mode of the configuration decides
 #          between the SSH tunnel (default) and a direct bind. The line
-#          diagram renderer SparlectraDiagram is loaded when it is installed
-#          (SPARLECTRA_LINE_DIAGRAM=off prevents it), with one report line.
+#          diagram renderer is loaded when SPARLECTRA_LINE_DIAGRAM names an
+#          installed package, with one report line.
 
 # --- sysimage handling ------------------------------------------------------
 # This runs BEFORE `using Sparlectra`, deliberately: the launcher module sits
@@ -83,10 +83,10 @@ let app_id = Base.PkgId(Base.UUID("2e39659a-4f4c-4326-b34e-e3df865cea74"), "Spar
 end
 
 # --- line diagram renderer ---------------------------------------------------
-# The drawing of the single-line diagram is the separate package
-# SparlectraDiagram, which Sparlectra does not depend on. When it is
-# installed (found through the load path: the default environment, or one
-# stacked in with JULIA_LOAD_PATH) and SPARLECTRA_LINE_DIAGRAM is not `off`,
+# The drawing of the single-line diagram is a separate renderer package,
+# which neither Sparlectra nor this application depends on. When
+# SPARLECTRA_LINE_DIAGRAM names it and it is installed (found through the load
+# path: the default environment, or one stacked in with JULIA_LOAD_PATH),
 # it is loaded here; its __init__ registers the renderer, and the Line diagram
 # buttons draw. Otherwise they show a note. One report line either way, and a
 # load error never stops the start (the line carries the error text). This
