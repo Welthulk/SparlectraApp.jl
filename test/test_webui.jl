@@ -209,7 +209,8 @@ function run_webui_fast_tests()
             # other error is logged at debug level
             @test !SparlectraApp._webui_unexpected_failure(Base.IOError("closed", 0), SparlectraApp._WEBUI_FILE_FAILURES, "probe")
             @test_logs (:debug, r"probe failed") min_level = Logging.Debug @test SparlectraApp._webui_unexpected_failure(ErrorException("boom"), SparlectraApp._WEBUI_FILE_FAILURES, "probe")
-            ro_root = mktempdir()
+            # the configuration and case folders sit beside the output root
+            ro_root = joinpath(mktempdir(), "runs")
             ro_config = SparlectraApp.default_webui_config_path(ro_root)
             mkpath(dirname(ro_config))
             cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, ro_config)
