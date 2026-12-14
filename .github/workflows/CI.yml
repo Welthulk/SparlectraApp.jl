@@ -1,0 +1,48 @@
+name: CI
+# The jobs run only once the repository is public: a private repository
+# spends no runner minutes on them.
+# the test job only reads the repository; the token gets nothing else
+permissions:
+  contents: read
+on:
+  push:
+    branches:
+      - main
+    tags: ['*']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  # Skip intermediate builds: always.
+  # Cancel intermediate builds: only if it is a pull request build.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+jobs:
+  test:
+    if: github.event.repository.private == false
+    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version:
+          - '1.12'   # the compat floor
+          - '1'      # latest stable
+        os:
+          - ubuntu-latest
+        arch:
+          - x64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+          arch: ${{ matrix.arch }}
+      - uses: julia-actions/cache@v3
+      # Sparlectra and SparlectraAdapters come from the General registry
+      # (compat ~2.0.0); the development against a Sparlectra checkout is
+      # tools/dev_env.jl and the app gate of Sparlectra
+      - uses: julia-actions/julia-buildpkg@v1
+      # profile all: every group but the installation path (profile install)
+      - uses: julia-actions/julia-runtest@v1
+        env:
+          SPARLECTRA_TEST_PROFILE: all

@@ -1,0 +1,78 @@
+name: Request Julia Registration
+
+# Opens the "@JuliaRegistrator register" issue for the version in
+# Project.toml. SparlectraApp requires Sparlectra and SparlectraAdapters
+# ~2.0.0, so they must be registered first.
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Release notes of this version (Markdown)"
+        type: string
+        required: true
+      force:
+        description: "Register even when HEAD changes workflow files (TagBot then needs a manual tag)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  request-registration:
+    # only once the repository is public
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # TagBot cannot tag a commit that changes .github/workflows/* with the
+      # GITHUB_TOKEN (403: Resource not accessible by integration), so stop
+      # here before the registrator starts.
+      - name: Guard - HEAD must not change workflow files
+        if: ${{ !inputs.force }}
+        run: |
+          changed=$(git diff --name-only HEAD^ HEAD -- .github/workflows/)
+          if [ -n "$changed" ]; then
+            echo "The commit to register changes workflow files:"
+            echo "$changed"
+            echo "::error::TagBot cannot tag this commit. Push an ordinary commit first and register that, or start the workflow again with force=true and set the tag by hand afterwards."
+            exit 1
+          fi
+          echo "OK: HEAD changes no workflow files."
+
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.12'
+
+      - name: Determine the version and prepare the issue text
+        env:
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: julia .github/scripts/prepare_registration_issue.jl
+
+      - name: Create JuliaRegistrator issue
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const title = fs.readFileSync('release_issue_title.txt', 'utf8').trim();
+            const body = fs.readFileSync('release_issue_body.txt', 'utf8');
+            const issue = await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              // the label keeps the trigger issue out of TagBot's release
+              // notes (TagBot.yml: changelog_ignore)
+              labels: ['registration'],
+            });
+            core.notice(`Created registration issue #${issue.data.number}: ${issue.data.html_url}`);
+            await core.summary
+              .addHeading(title)
+              .addLink(`Registration issue #${issue.data.number}`, issue.data.html_url)
+              .addRaw(`\n\nRegistered state of main: \`${context.sha}\``)
+              .addRaw('\n\nWhen triggering again, post the WHOLE block again, including the "Release notes:" section. JuliaRegistrator reads only the comment that triggers it.')
+              .write();
