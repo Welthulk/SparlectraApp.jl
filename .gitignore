@@ -1,0 +1,12 @@
+# Julia environments (tools/dev_env.jl writes the development paths here)
+Manifest.toml
+Manifest-v*.toml
+**/Manifest.toml
+# the local configuration of a checkout started with --project=.
+config/configuration.yaml
+config/configuration.yaml.bck
+# the files the Web UI keeps next to a configuration file it manages
+configuration.template.yaml
+*.user-keys.txt
+*.settings-save.bak
+*.template-follow.bak
