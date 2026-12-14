@@ -698,7 +698,10 @@ function _run_sparlectra_api_body(
       import_analysis = err isa CGMESImporter.CGMESImportError ? err.analysis : ""
       paths = try
         first(_cgmes_delivery_paths(case_path, cgmes_cfg))
-      catch
+      catch path_err
+        # a boundary candidate next to the case that cannot be read: the
+        # report covers the case alone
+        _webui_unexpected_failure(path_err, _WEBUI_CGMES_READ_FAILURES, "collecting the CGMES delivery for the import report")
         [case_path]
       end
       # A failed import is exactly when the report matters most, so the

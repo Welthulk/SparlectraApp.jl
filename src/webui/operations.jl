@@ -58,7 +58,9 @@ function _webui_operation_entry_time(entry)::Union{Nothing,Dates.DateTime}
   for fmt in (dateformat"yyyy-mm-ddTHH:MM:SS.sss", dateformat"yyyy-mm-ddTHH:MM:SS")
     parsed = try
       Dates.DateTime(text, fmt)
-    catch
+    catch err
+      # the text does not match this format (the other one is tried next)
+      _webui_unexpected_failure(err, (ArgumentError,), "reading the operation log time $(repr(text))")
       nothing
     end
     parsed === nothing || return parsed
@@ -77,6 +79,7 @@ function _write_webui_operation_log_lines!(path::AbstractString, lines::Vector{S
     mv(temporary_path, path; force = true)
     return true
   catch
+    # no fallback: any failure removes the temporary file and is passed on
     ispath(temporary_path) && rm(temporary_path; force = true)
     rethrow()
   end
@@ -114,7 +117,9 @@ function _prune_webui_operation_log!(
       else
         changed = true
       end
-    catch
+    catch err
+      # a line cut off by an interrupted write is dropped
+      _webui_unexpected_failure(err, _SERVICE_JSON_FAILURES, "parsing an operation log line")
       changed = true
     end
   end
@@ -154,9 +159,8 @@ function _compact_webui_operation_log!(path::AbstractString; max_entries::Intege
       _parse_service_json(line)
       push!(valid_lines, line)
     catch err
-      # a line cut off by an interrupted write is dropped: the parser raises
-      # ErrorException, or BoundsError/StringIndexError at the cut
-      _webui_unexpected_failure(err, (ErrorException, BoundsError, StringIndexError), "parsing an operation log line")
+      # a line cut off by an interrupted write is dropped
+      _webui_unexpected_failure(err, _SERVICE_JSON_FAILURES, "parsing an operation log line")
     end
   end
   length(valid_lines) > max_entries || return false

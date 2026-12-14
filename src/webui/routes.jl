@@ -120,7 +120,9 @@ function _powerflow_show_case_settings_notice(config_file::AbstractString)::Bool
   isfile(config_file) || return true
   try
     return load_sparlectra_config(config_file; reload = true).webui.show_case_settings_notice
-  catch
+  catch err
+    # an unreadable, malformed or invalid configuration keeps the notice
+    _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading webui.show_case_settings_notice")
     return true
   end
 end

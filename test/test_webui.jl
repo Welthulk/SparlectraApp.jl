@@ -144,6 +144,17 @@ function run_webui_fast_tests()
             @test !occursin("MATPOWER", sprint(showerror, err))
         end)() end
 
+        @testset "the header names the App version and the library version" begin (function ()
+            # the App and the library are released with their own versions;
+            # the header bar and the footer show both, App first
+            page = SparlectraApp._webui_layout("Versions", "<p>body</p>")
+            expected = "SparlectraApp v$(pkgversion(SparlectraApp)) · Sparlectra.jl v$(Sparlectra.version())"
+            title = match(r"<span class=\"runtime-title\">([^<]*)</span>", page)
+            @test title !== nothing && title[1] == expected
+            footer = match(r"<footer>([^<]*)</footer>", page)
+            @test footer !== nothing && startswith(footer[1], expected)
+        end)() end
+
         @testset "package data folders are never a write target" begin (function ()
             # A page rendered without a case folder of the caller (no
             # runtime) took the shipped data/mpower as its case folder, and
@@ -239,7 +250,7 @@ function run_webui_fast_tests()
             # a best-effort catch: the named failure passes quietly, any
             # other error is logged at debug level
             @test !SparlectraApp._webui_unexpected_failure(Base.IOError("closed", 0), SparlectraApp._WEBUI_FILE_FAILURES, "probe")
-            @test_logs (:debug, r"probe failed") min_level = Logging.Debug @test SparlectraApp._webui_unexpected_failure(ErrorException("boom"), SparlectraApp._WEBUI_FILE_FAILURES, "probe")
+            @test_logs (:warn, r"probe failed with an unexpected error") @test SparlectraApp._webui_unexpected_failure(ErrorException("boom"), SparlectraApp._WEBUI_FILE_FAILURES, "probe")
             # the configuration and case folders sit beside the output root
             ro_root = joinpath(mktempdir(), "runs")
             ro_config = SparlectraApp.default_webui_config_path(ro_root)

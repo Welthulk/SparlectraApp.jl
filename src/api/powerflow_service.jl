@@ -238,6 +238,7 @@ function _service_effective_csv_format(config_overrides::AbstractDict, config_fi
     catch err
       # an unreadable configuration file fails the run itself with its own
       # reason; the log line before it falls back to the default format
+      _webui_unexpected_failure(err, _WEBUI_READ_FAILURES, "reading output.csv_format for the operation log")
       nothing
     end
   end
@@ -516,7 +517,9 @@ function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothin
     ct_weights_path = try
       wp = _webui_case_weights_path(casefile)
       isfile(wp) ? wp : nothing
-    catch
+    catch err
+      # a case path without a weights place runs without weights
+      _webui_unexpected_failure(err, _WEBUI_CASE_PATH_FAILURES, "locating the contingency weights of $(casefile)")
       nothing
     end
     # SE-started N-1 base case (SE phase 5 chain): resolve the preceding SE
