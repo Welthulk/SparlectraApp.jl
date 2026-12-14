@@ -426,7 +426,9 @@ end
 
 function _webui_layout(title::AbstractString, content::AbstractString; show_back::Bool = false, main_class::AbstractString = "page", refresh_url = nothing, refresh_seconds::Integer = WEBUI_STATUS_AUTO_REFRESH_SECONDS, header_info::AbstractString = "")::String
   back_button = show_back ? "<div class=\"page-toolbar\"><a class=\"button back-button\" href=\"/powerflow\" onclick=\"if (document.referrer.startsWith(location.origin)) { history.back(); return false; }\" aria-label=\"Go back to the previous page\">← Back</a></div>" : ""
-  version_text = "Sparlectra.jl v$(version())"
+  # the application and the library have their own versions; both are named
+  # so a screenshot says which App runs on which Sparlectra
+  version_text = "SparlectraApp v$(app_version()) · Sparlectra.jl v$(version())"
   package_path = _sparlectra_package_path()
   commit_sha = _sparlectra_git_commit_sha()
   commit_text = commit_sha === nothing || isempty(strip(String(commit_sha))) ? "" : first(commit_sha, min(7, length(commit_sha)))

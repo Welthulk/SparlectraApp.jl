@@ -144,6 +144,17 @@ function run_webui_fast_tests()
             @test !occursin("MATPOWER", sprint(showerror, err))
         end)() end
 
+        @testset "the header names the App version and the library version" begin (function ()
+            # the App and the library are released with their own versions;
+            # the header bar and the footer show both, App first
+            page = SparlectraApp._webui_layout("Versions", "<p>body</p>")
+            expected = "SparlectraApp v$(pkgversion(SparlectraApp)) · Sparlectra.jl v$(Sparlectra.version())"
+            title = match(r"<span class=\"runtime-title\">([^<]*)</span>", page)
+            @test title !== nothing && title[1] == expected
+            footer = match(r"<footer>([^<]*)</footer>", page)
+            @test footer !== nothing && startswith(footer[1], expected)
+        end)() end
+
         @testset "package data folders are never a write target" begin (function ()
             # A page rendered without a case folder of the caller (no
             # runtime) took the shipped data/mpower as its case folder, and

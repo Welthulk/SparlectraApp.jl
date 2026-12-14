@@ -325,7 +325,7 @@ function run_legacy_webui_tests()
                 # environment is visible on screen
                 @test occursin("<dt>AnalyticLoadFlow</dt><dd><code>v$(pkgversion(SparlectraApp.AnalyticLoadFlow))</code> <a href=\"https://github.com/SOPTIM/AnalyticLoadFlow.jl\"", body)
                 # and the application package, which has its own version;
-                # the header bar keeps naming the library
+                # the header bar names the application and the library
                 @test occursin("<dt>Application</dt><dd><code>SparlectraApp v$(pkgversion(SparlectraApp))</code></dd>", body)
                 @test occursin("Sparlectra.jl v$(Sparlectra.version())", body)
             end
