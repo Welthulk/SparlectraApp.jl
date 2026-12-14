@@ -827,7 +827,7 @@ function _webui_follow_template_defaults!(configuration::AbstractString)::Vector
   end
   # recorded after the file is written: a crash before leaves the reset due
   isempty(new_resets) || _webui_record_resets!(configuration, new_resets)
-  isfile(template_copy) && read(template_copy, String) == read(DEFAULT_SPARLECTRA_CONFIG_PATH, String) || cp(DEFAULT_SPARLECTRA_CONFIG_PATH, template_copy; force = true)
+  isfile(template_copy) && read(template_copy, String) == read(DEFAULT_SPARLECTRA_CONFIG_PATH, String) || _webui_user_copy!(DEFAULT_SPARLECTRA_CONFIG_PATH, template_copy; force = true)
   return changed
 end
 
@@ -882,7 +882,7 @@ function _provision_webui_runtime!(root::AbstractString, config_file::Union{Noth
   case_directory = default_webui_case_cache_dir(root)
   operation_log = default_webui_operation_log_path(root)
   mkpath.(unique((abspath(root), dirname(configuration), case_directory, dirname(operation_log))))
-  config_file === nothing && !isfile(configuration) && cp(DEFAULT_SPARLECTRA_CONFIG_PATH, configuration)
+  config_file === nothing && !isfile(configuration) && _webui_user_copy!(DEFAULT_SPARLECTRA_CONFIG_PATH, configuration)
   isfile(configuration) || throw(ArgumentError("Web UI configuration file not found: $(configuration)"))
   # the provisioned copy follows the template where the user never changed
   # a value; a user setting stays (see _webui_follow_template_defaults!)

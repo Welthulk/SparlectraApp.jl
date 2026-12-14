@@ -280,12 +280,23 @@ function _webui_write_temp!(@nospecialize(write!), dst::AbstractString)::String
   tmp = tempname(dirname(dst); cleanup = false)
   try
     write!(tmp)
+    # a copy of a file of a read-only package keeps its mode: the user's
+    # copy must be writable, its sidecars and sets are saved in place
+    _webui_make_user_writable!(tmp)
   catch
     rm(tmp; force = true)
     rethrow()
   end
   return tmp
 end
+
+# The owner may write a file the Web UI copied for the user. `cp` keeps the
+# mode of the source, and a package installed by Pkg is read only, so a copy
+# of the configuration template or of a shipped case would be read only too.
+_webui_make_user_writable!(path::AbstractString) = (chmod(path, filemode(path) | 0o200); String(path))
+
+# `cp` for a file the user owns afterwards (see _webui_make_user_writable!)
+_webui_user_copy!(src::AbstractString, dst::AbstractString; force::Bool = false) = _webui_make_user_writable!(cp(src, dst; force))
 
 """
     _webui_stage_shipped_file!(write!, current_sha256, dst; known=nothing, operation_log=nothing, today=Dates.today()) -> NamedTuple

@@ -183,6 +183,17 @@ function run_webui_fast_tests()
             unlisted = [n for n in shipped_names if !(haskey(shipped, n) && SparlectraApp._webui_shipped_source(app_root, n, "").sha256() in shipped[n])]
             @test isempty(unlisted)
             @test isempty([n for n in keys(shipped) if SparlectraApp._webui_shipped_source(app_root, n, "") === nothing])
+            # a package installed by Pkg is read only and cp keeps the mode:
+            # the user's copies (configuration, staged cases) are writable
+            ro_dir = mktempdir()
+            ro_src = joinpath(ro_dir, "template.yaml")
+            write(ro_src, "power_flow:\n  max_iter: 80\n")
+            chmod(ro_src, 0o444)
+            user_copy = SparlectraApp._webui_user_copy!(ro_src, joinpath(ro_dir, "configuration.yaml"))
+            @test filemode(user_copy) & 0o200 != 0
+            staged_copy = joinpath(ro_dir, "staged.yaml")
+            SparlectraApp._webui_stage_shipped_file!(d -> cp(ro_src, d), () -> "", staged_copy)
+            @test filemode(staged_copy) & 0o200 != 0
             for f in ("sp_case14.scf.json", "sp_case14.measurements.csv", "sp_case14.config.yaml", "sp_case14_cgmes.zip")
                 @test SparlectraApp._webui_shipped_sha256(joinpath(cache, f)) in shipped[f]
             end

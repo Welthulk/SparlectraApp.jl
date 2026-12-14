@@ -1711,7 +1711,7 @@ function _webui_user_config_target(config_file::AbstractString, output_root::Abs
   name = basename(String(config_file))
   endswith(name, ".example") && (name = name[1:(end - length(".example"))])
   target = joinpath(user_dir, name)
-  isfile(target) || cp(String(config_file), target)
+  isfile(target) || _webui_user_copy!(String(config_file), target)
   return target
 end
 
