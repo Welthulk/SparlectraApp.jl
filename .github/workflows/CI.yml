@@ -4,12 +4,12 @@ name: CI
 # the test job only reads the repository; the token gets nothing else
 permissions:
   contents: read
+# Until Sparlectra 2.0.0 and SparlectraAdapters 2.0.0 are registered the
+# tests cannot resolve their dependencies, so the workflow starts only by
+# hand. The push and pull_request triggers come back with that registration:
+#   push: {branches: [main], tags: ['*']}
+#   pull_request:
 on:
-  push:
-    branches:
-      - main
-    tags: ['*']
-  pull_request:
   workflow_dispatch:
 concurrency:
   # Skip intermediate builds: always.

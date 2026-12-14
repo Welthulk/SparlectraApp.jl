@@ -1,7 +1,7 @@
 name: CompatHelper
+# The daily schedule comes back once Sparlectra 2.0.0 and SparlectraAdapters
+# 2.0.0 are registered (cron: 0 0 * * *); until then it starts only by hand.
 on:
-  schedule:
-    - cron: 0 0 * * *
   workflow_dispatch:
 permissions:
   contents: write

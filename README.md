@@ -9,8 +9,13 @@ The application layer of [Sparlectra.jl](https://github.com/Welthulk/Sparlectra.
 
 The power flow, state estimation and short circuit library is
 [Sparlectra](https://github.com/Welthulk/Sparlectra.jl); the import and export
-formats (MATPOWER, CGMES, DTF, PowSyBl and more) are the package
+formats (MATPOWER, CGMES, DTF, PowSyBl, PGM) are the package
 `SparlectraAdapters` of the same repository. SparlectraApp depends on both.
+
+> [!NOTE]
+> SparlectraApp 2.0.0 requires Sparlectra 2.0.0, which is in preparation.
+> Until Sparlectra 2.0.0 and SparlectraAdapters 2.0.0 are registered, the
+> installation below does not work yet.
 
 ## Installation
 
