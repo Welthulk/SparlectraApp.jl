@@ -191,13 +191,13 @@ end
 
 For the catch of a best-effort step (a cache warm-up, a convenience file, a
 log line): the failure types the step expects (`expected`, a tuple of
-exception types) pass quietly, any other error is logged at debug level
-with its backtrace so it does not vanish. Returns whether it was
+exception types) pass quietly, any other error is logged as a warning
+with its backtrace (a bug to fix); the fallback runs either way. Returns whether it was
 unexpected. Call it inside the `catch` block.
 """
 function _webui_unexpected_failure(err, expected::Tuple, what::AbstractString)::Bool
   any(T -> err isa T, expected) && return false
-  @debug "Sparlectra Web UI: $(what) failed" exception = (err, catch_backtrace())
+  @warn "Sparlectra Web UI: $(what) failed with an unexpected error; the fallback is used" exception = (err, catch_backtrace())
   return true
 end
 
