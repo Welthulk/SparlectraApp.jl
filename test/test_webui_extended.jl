@@ -2495,7 +2495,11 @@ form:
 
       for (name, config_text, expected_marker) in (
         ("new qlimit enforcement mode", "power_flow:\n  qlimits:\n    enforcement_mode: classic_simultaneous\n", "PowerFlow run"),
-        ("malformed configuration", "power_flow:\n  qlimits:\n    enforcement_mode: definitely_not_supported\n", "Configuration error"),
+        # a value outside its domain: the default applies, the page names file,
+        # key and allowed values, the rest of the file is used
+        ("invalid value", "power_flow:\n  qlimits:\n    enforcement_mode: definitely_not_supported\n", "Configuration values not taken, their defaults apply"),
+        # a file that is not valid YAML stays a configuration error
+        ("malformed configuration", "power_flow:\n  - max_iter\n", "Configuration error"),
       )
         probe = listen(ip"127.0.0.1", UInt16(0))
         config_port = Int(getsockname(probe)[2])
@@ -2523,6 +2527,12 @@ form:
           config_log = read(config_server.runtime.operation_log, String)
           @test occursin("\"event\":\"webui_config_loaded\"", config_log)
           name == "malformed configuration" && @test occursin("error_visible", config_log)
+          if name == "invalid value"
+            @test occursin("loaded_with_notices", config_log)
+            @test occursin("power_flow.qlimits.enforcement_mode = &quot;definitely_not_supported&quot; is not valid (allowed values: ", config_response)
+            @test occursin(config_path, config_response)
+            @test occursin("Configuration notice: $(config_path): power_flow.qlimits.enforcement_mode", config_startup_output)
+          end
         finally
           close(config_server)
           wait(config_server.task)
@@ -3187,8 +3197,9 @@ function _webui_qsts_tests()
       md = result["metadata"]
       @test md["run_mode"] == "qsts"
       @test md["qsts_mode"] == "sequential"
-      # staged with its companion, and run.log names it
-      @test isfile(joinpath(casedir, "sp_case14_day.control.yaml"))
+      # read in the package together with its companion (nothing is copied
+      # into the case folder for a run), and run.log names it
+      @test !isfile(joinpath(casedir, "sp_case14_day.control.yaml"))
       od = result["output_dir"]
       @test occursin("control section from sp_case14_day.control.yaml", read(joinpath(od, "run.log"), String))
       # the series states 50 Hz but carries c1 = 0 on every line: the
@@ -3363,6 +3374,18 @@ function _webui_short_circuit_status_tests()
         @test !occursin("line-diagram-info", respage)
         none = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=$(SparlectraApp._webui_urlencode(src))"; output_root = out)
         @test none.status == 404 && occursin("has no diagram layout", String(copy(none.body)))
+        # a bare name of a shipped case with an empty case folder: read where
+        # the package ships it (the fault of the hand test was "Case not
+        # found" for a shipped case that had no copy in the scratch space),
+        # nothing is copied into the case folder; a name that is nowhere
+        # gets a message that names every place searched
+        user_cases = SparlectraApp.default_webui_case_cache_dir(out)
+        shipped = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=sp_case5.scf.json"; output_root = out)
+        @test shipped.status == 404 && occursin("has no diagram layout", String(copy(shipped.body)))
+        @test !isfile(joinpath(user_cases, "sp_case5.scf.json"))
+        nowhere = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=sp_nowhere.scf.json"; output_root = out).body))
+        @test occursin("Case not found: sp_nowhere.scf.json (searched: ", nowhere)
+        @test occursin(user_cases, nowhere) && occursin(joinpath(pkgdir(Sparlectra), "data", "scf"), nowhere)
         # without a renderer: the buttons stay and open the info box with
         # the note and the link to its documentation page; both routes
         # answer with the box, the renderer is not called
