@@ -141,10 +141,79 @@ function _webui_line_diagram_info_html(; open::Bool = false)::String
   return string("<dialog id=\"line-diagram-info\" class=\"feedback-modal\" aria-label=\"Line diagram\"", open ? " open" : "", "><div class=\"feedback-modal-close-form\"><button type=\"button\" class=\"feedback-modal-close\" aria-label=\"Close\" onclick=\"this.closest('dialog').close()\">×</button></div><div class=\"feedback-modal-body\"><p>", _webui_escape(_WEBUI_LINE_DIAGRAM_NOTE), "</p>", link, "</div></dialog>")
 end
 
+# the head of a CGMES file names its profiles; a DL file names DiagramLayout
+const _WEBUI_DL_MARKER = "DiagramLayout"
+const _WEBUI_XML_HEAD_BYTES = 8192
+# answers per case path, valid while the modification time stays the same
+const _WEBUI_LAYOUT_PROBE = Dict{String,Tuple{Float64,Bool}}()
+const _WEBUI_LAYOUT_PROBE_LOCK = ReentrantLock()
+
+_webui_xml_head_has_dl(head::AbstractString)::Bool = occursin(_WEBUI_DL_MARKER, head)
+
+function _webui_xml_file_has_dl(path::AbstractString)::Bool
+  head = open(io -> String(read(io, _WEBUI_XML_HEAD_BYTES)), path)
+  return _webui_xml_head_has_dl(head)
+end
+
+function _webui_zip_has_dl(path::AbstractString)::Bool
+  r = ZipReader(read(path))
+  for i in 1:zip_nentries(r)
+    name = zip_name(r, i)
+    endswith(lowercase(name), ".xml") || continue
+    entry = zip_readentry(r, i, String)
+    _webui_xml_head_has_dl(first(entry, _WEBUI_XML_HEAD_BYTES)) && return true
+  end
+  return false
+end
+
+function _webui_probe_layout(path::String)::Bool
+  if isdir(path)
+    for (root, _, files) in walkdir(path), f in files
+      endswith(lowercase(f), ".xml") && _webui_xml_file_has_dl(joinpath(root, f)) && return true
+    end
+    return false
+  end
+  ext = lowercase(splitext(path)[2])
+  ext == ".json" && return occursin(r"\"layout\"\s*:", read(path, String))
+  ext == ".zip" && return _webui_zip_has_dl(path)
+  ext == ".xml" && return _webui_xml_file_has_dl(path)
+  return false
+end
+
+"""
+    _webui_case_has_layout(path) -> Bool
+
+Whether the case at `path` carries a line diagram layout, decided without
+importing it: an SCF file with a `layout` block, or a CGMES delivery (folder,
+ZIP or single XML file) with a DiagramLayout (DL) profile. Other formats
+carry none. The answer is kept per path until the file or folder changes. A
+case that cannot be read counts as without layout.
+"""
+function _webui_case_has_layout(path::AbstractString)::Bool
+  p = String(path)
+  (isfile(p) || isdir(p)) || return false
+  t = mtime(p)
+  return lock(_WEBUI_LAYOUT_PROBE_LOCK) do
+    hit = get(_WEBUI_LAYOUT_PROBE, p, nothing)
+    hit !== nothing && hit[1] == t && return hit[2]
+    ans = try
+      _webui_probe_layout(p)
+    catch err
+      # an unreadable or broken file (permissions, truncated ZIP, bad
+      # encoding) has no usable layout; anything else is a bug
+      err isa Union{SystemError,Base.IOError,EOFError,ArgumentError} || rethrow()
+      false
+    end
+    _WEBUI_LAYOUT_PROBE[p] = (t, ans)
+    ans
+  end
+end
+
 """
     _webui_line_diagram_button(href; class, title) -> String
 
-The Line diagram button, always shown. With a registered renderer a link
+The Line diagram button; the callers show it only for a case with a layout
+(`_webui_case_has_layout`). With a registered renderer a link
 that opens `href` in its own window; without one a button that opens the
 info box, followed by the closed box itself. Decided per call, so a renderer
 loaded into a running Web UI shows up on the next page.

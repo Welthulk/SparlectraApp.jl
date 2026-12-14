@@ -1861,6 +1861,9 @@ function render_case_page(;
 <div class=\"actions span-2\"><button class=\"secondary-button\" type=\"submit\">Import case files</button></div>
 </form>
 """
+  # the Line diagram button only for a case that carries a layout
+  selected_case_path = isempty(strip(selected_casefile)) ? "" : isabspath(selected_casefile) ? String(selected_casefile) : joinpath(String(effective_case_directory), String(selected_casefile))
+  line_diagram_html = !isempty(selected_case_path) && _webui_case_has_layout(selected_case_path) ? _webui_line_diagram_button("/powerflow/line-diagram?casefile=$(_webui_urlencode(selected_casefile))"; class = "button secondary-button", title = "Open the line diagram of the selected case in its own window.") : ""
   # chooser + export live in ONE form: Enter in the combobox resolves via the
   # hidden resolve button, the export buttons post the same casefile value
   # through their formaction targets (unchanged endpoints)
@@ -1869,7 +1872,7 @@ function render_case_page(;
 <input type=\"hidden\" name=\"config_file\" value=\"$(_webui_escape(config_default))\">
 <label class="span-2">$(_webui_field_label("casefile", "Case file"))$(case_input)<button type="submit" id="resolve-case-button" formaction="/powerflow/resolve-case" formmethod="post" formnovalidate hidden>Resolve case</button><small class="field-hint">Cases from <code>$(_webui_escape(effective_case_directory))</code>. Pick one from the list, or type a case name/path and press Enter to download it into the list.<br>MATPOWER: a case name such as <code>case118.m</code>. CGMES: <code>cgmes:</code> plus one of $(join(("<code>" * a * "</code>" for a in sort(collect(keys(CGMESImporter.CGMES_TESTSET_ALIASES)))), ", ")). Fetches the ENTSO-E test configuration including its boundary set.</small></label>
 $(dat_hint_html)
-<div class=\"actions case-export-actions\">$(_webui_help_link("webui.scf_export", "Case export")) <button type=\"submit\" class=\"secondary-button\" formaction=\"/powerflow/export-scf\" formmethod=\"post\" formnovalidate title=\"Write the selected case as an SCF file (.scf.json) into the case directory: a PGM dataset plus the sparlectra block (names, taps, measurements, options, diagram layout).\">Export as SCF case file</button><button type=\"submit\" class=\"secondary-button\" formaction=\"/powerflow/export-scf\" formmethod=\"post\" formnovalidate name=\"scf_strict_pgm\" value=\"true\" title=\"Write the plain PGM dataset (.pgm.json) for a PGM-only consumer: no sparlectra block, so names, slack roles, taps, measurements and options are lost.\">Export as plain PGM</button><a class=\"button secondary-button case-download-link\" href=\"/powerflow/case/download?case=$(_webui_urlencode(selected_casefile))\" title=\"Download the selected case file from the case directory. After an export, pick the .scf.json or .pgm.json in the selector to download it.\">Download selected case</a>$(_webui_line_diagram_button("/powerflow/line-diagram?casefile=$(_webui_urlencode(selected_casefile))"; class = "button secondary-button", title = "Open the line diagram of the selected case in its own window (CGMES delivery with a DL profile, or SCF file with a layout block)."))</div>
+<div class=\"actions case-export-actions\">$(_webui_help_link("webui.scf_export", "Case export")) <button type=\"submit\" class=\"secondary-button\" formaction=\"/powerflow/export-scf\" formmethod=\"post\" formnovalidate title=\"Write the selected case as an SCF file (.scf.json) into the case directory: a PGM dataset plus the sparlectra block (names, taps, measurements, options, diagram layout).\">Export as SCF case file</button><button type=\"submit\" class=\"secondary-button\" formaction=\"/powerflow/export-scf\" formmethod=\"post\" formnovalidate name=\"scf_strict_pgm\" value=\"true\" title=\"Write the plain PGM dataset (.pgm.json) for a PGM-only consumer: no sparlectra block, so names, slack roles, taps, measurements and options are lost.\">Export as plain PGM</button><a class=\"button secondary-button case-download-link\" href=\"/powerflow/case/download?case=$(_webui_urlencode(selected_casefile))\" title=\"Download the selected case file from the case directory. After an export, pick the .scf.json or .pgm.json in the selector to download it.\">Download selected case</a>$(line_diagram_html)</div>
 <div class=\"actions case-save-as-actions\" title=\"Save the current case, its settings and any bound measurement set under a new name - a copy, nothing switched live.\"><label for=\"save_as_name\">Save case as</label> <input type=\"text\" id=\"save_as_name\" name=\"save_as_name\" placeholder=\"new case name\" pattern=\"[^/\\\\]+\"> <label class=\"inline-check\"><input type=\"checkbox\" name=\"save_as_overwrite\" value=\"true\"> overwrite</label> <label class=\"inline-check\" title=\"Solve the case once and write the solved voltages into the copy as its start state.\"><input type=\"checkbox\" name=\"save_as_start_state\" value=\"true\"> start from the solved state</label> <button type=\"submit\" class=\"secondary-button\" formaction=\"/powerflow/case/save-as\" formmethod=\"post\" formnovalidate title=\"Write &lt;name&gt;.scf.json, &lt;name&gt;.config.yaml (saved settings plus unsaved changes) and any bound measurement set as copies, then select the new case.\">Save case as</button></div>
 </form>
 """
@@ -3335,13 +3338,10 @@ function render_powerflow_result(result::AbstractDict)::String
     od = String(get(result, "output_dir", ""))
     !isempty(od) && isfile(joinpath(od, "measurements_verdict.csv")) ? "<a class=\"button\" href=\"/powerflow/artifact/$(_webui_urlencode(run_id))/measurements_verdict.csv\">Verdict per measurement (measurements_verdict.csv)</a>" : ""
   end
-  # the line diagram with the values of this run, for the formats that can
-  # carry a layout (SCF, CGMES); without a registered layout renderer the
-  # button opens the info box
-  diagram_link = begin
-    ext = lowercase(splitext(case_path)[2])
-    !active && !isempty(case_path) && (ext in (".json", ".zip", ".xml") || isdir(case_path)) ? _webui_line_diagram_button("/powerflow/result/$(_webui_urlencode(run_id))/line-diagram") : ""
-  end
+  # the line diagram with the values of this run, only for a case that
+  # carries a layout (SCF layout block, CGMES DL profile); without a
+  # registered layout renderer the button opens the info box
+  diagram_link = !active && !isempty(case_path) && _webui_case_has_layout(case_path) ? _webui_line_diagram_button("/powerflow/result/$(_webui_urlencode(run_id))/line-diagram") : ""
   links =
     isempty(String(run_id)) ? "" :
     "$(abort_hint)$(hard_reset)$(interrupted)<div class=\"actions\">$(abort_form)<a class=\"button\" href=\"/powerflow/artifacts/$(_webui_urlencode(run_id))\">View artifacts</a>$(diagram_link)$(bad_data_link)<a class=\"button\" href=\"/powerflow/artifact-zip/$(_webui_urlencode(run_id))\">Download all artifacts as ZIP</a><a class=\"button\" href=\"/powerflow/result/$(_webui_urlencode(run_id))\">Refresh status</a></div>"

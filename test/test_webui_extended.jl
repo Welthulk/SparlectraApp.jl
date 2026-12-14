@@ -3320,7 +3320,8 @@ function _webui_short_circuit_status_tests()
   # two buses and the line between them, drawn by a stub renderer that keeps
   # the contract of register_layout_renderer! (one element per item with
   # data-kind and data-index, called with diagram and width). The Line
-  # diagram button is always on the Case page and on a run result page. With
+  # diagram button is on the Case page and on a run result page of a case
+  # with a layout, and on neither for a case without one. With
   # the stub it links to the diagram page, and that page (by case file and by
   # run) shows what the stub drew; without a renderer the button opens the
   # info box (the drawing is not part of the open-source package) and both
@@ -3368,12 +3369,20 @@ function _webui_short_circuit_status_tests()
         st, body = get_body(run_route)
         @test st == 200 && count("data-kind=", body) == 3
         @test length(calls) == 2
-        st, casepage = get_body("/powerflow/case")
+        case_page = "/powerflow/case?casefile=$(SparlectraApp._webui_urlencode(f))"
+        st, casepage = get_body(case_page)
         @test occursin("href=\"/powerflow/line-diagram?casefile=", casepage)
         @test !occursin("line-diagram-info", casepage)
         respage = SparlectraApp.render_powerflow_result(result)
         @test occursin("href=\"$(run_route)\" target=\"_blank\">Line diagram</a>", respage)
         @test !occursin("line-diagram-info", respage)
+        # a case without a layout gets no button on either page
+        @test !SparlectraApp._webui_case_has_layout(src) && SparlectraApp._webui_case_has_layout(f)
+        plain_page = get_body("/powerflow/case?casefile=$(SparlectraApp._webui_urlencode(src))")[2]
+        plain_result = SparlectraApp.render_powerflow_result(Dict{String,Any}("run_id" => run_id, "status" => "success", "resolved_casefile" => src))
+        for page in (plain_page, plain_result)
+          @test !occursin(">Line diagram<", page)
+        end
         none = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=$(SparlectraApp._webui_urlencode(src))"; output_root = out)
         @test none.status == 404 && occursin("has no diagram layout", String(copy(none.body)))
         # a bare name of a shipped case with an empty case folder: read where
@@ -3395,7 +3404,7 @@ function _webui_short_circuit_status_tests()
         @test layout_renderer() === nothing
         doclink = SparlectraApp.webui_help_doc_url("webui.line_diagram")
         @test endswith(doclink, "line_diagram_drawing/#line_diagram_drawing")
-        for page in (get_body("/powerflow/case")[2], SparlectraApp.render_powerflow_result(result))
+        for page in (get_body(case_page)[2], SparlectraApp.render_powerflow_result(result))
           @test occursin(">Line diagram</button>", page)
           @test occursin("showModal()", page)
           @test occursin("<dialog id=\"line-diagram-info\"", page)
