@@ -43,7 +43,11 @@ end
 # decimal separator follow the regional setting the run wrote with
 function _webui_read_result_csv(file::AbstractString)::Vector{Dict{String,String}}
   isfile(file) || return Dict{String,String}[]
+  # comment lines ahead of the header ("# sparlectra-se-state v2") are skipped
   lines = readlines(file)
+  while !isempty(lines) && startswith(lines[1], "#")
+    popfirst!(lines)
+  end
   isempty(lines) && return Dict{String,String}[]
   delim = occursin(';', lines[1]) ? ';' : ','
   head = split(lines[1], delim)
@@ -82,7 +86,9 @@ result]`; a row of one cell is a section head (the legs of a three-winding
 transformer). The set values come from the net (the input data of the case),
 only those it holds; the results from the result CSVs of the run in
 `output_dir` (empty without a run): voltage in kV with two decimals, P and Q
-in MW and Mvar with three decimals (kW resolution).
+in MW and Mvar with three decimals (kW resolution). A state-estimation run
+gives the bus results from `se_state.csv` (estimated voltage and injection)
+and the branch flows on the estimated state from `branch_flows.csv`.
 """
 function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String,Dict{String,Any}}
   buses = Dict{Int,Dict{String,String}}()
@@ -100,6 +106,22 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
     for r in _webui_read_result_csv(joinpath(output_dir, "branch_flows.csv"))
       b = tryparse(Int, get(r, "branch_index", ""))
       b === nothing || (flows[b] = r)
+    end
+  end
+  # a state-estimation run has no bus file: its bus results are the estimated
+  # voltage and the estimated injection per bus of se_state.csv (by bus name);
+  # the SE does not split the injection into generation and load
+  se_run = !isempty(output_dir) && isempty(buses) && isfile(joinpath(output_dir, "se_state.csv"))
+  not_estimated = Set{Int}()
+  if se_run
+    idx_by_name = Dict(nd.comp.cName => i for (i, nd) in enumerate(net.nodeVec))
+    for r in _webui_read_result_csv(joinpath(output_dir, "se_state.csv"))
+      b = get(idx_by_name, get(r, "bus", ""), nothing)
+      b === nothing && continue
+      vm = _webui_csv_num(get(r, "vm_pu", ""))
+      r["v_kV"] = isnan(vm) ? "" : string(vm * Float64(net.nodeVec[b].comp.cVN))
+      get(r, "estimated", "true") == "true" || push!(not_estimated, b)
+      buses[b] = r
     end
   end
   num(r, k) = _webui_csv_num(get(r, k, ""))
@@ -138,6 +160,7 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
     _webui_regulated_bus(nd) || (vset = nothing)
     opt(f, x) = x === nothing ? "" : f(x)
     b in isolated && push!(rows, ["state", "", "ISOLATED (not part of the solved network)"])
+    b in not_estimated && push!(rows, ["state", "", "not estimated (outside the observable part)"])
     push!(rows, ["U", "", res(r, "v_kV", 2, " kV")])
     push!(rows, ["U pu", opt(v -> _webui_fmt(v, 4), vset), res(r, "vm_pu", 4, "")])
     push!(rows, ["angle", "", res(r, "va_deg", 3, " deg")])
@@ -145,6 +168,11 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
     push!(rows, ["Q generation", opt(mvar, qg), res(r, "q_gen_MVar", 3, " Mvar")])
     push!(rows, ["P load", opt(mw, pl), res(r, "p_load_MW", 3, " MW")])
     push!(rows, ["Q load", opt(mvar, ql), res(r, "q_load_MVar", 3, " Mvar")])
+    if se_run
+      # injection into the bus, generation positive, as se_state.csv writes it
+      push!(rows, ["P injection (estimated)", "", res(r, "pinj_MW", 3, " MW")])
+      push!(rows, ["Q injection (estimated)", "", res(r, "qinj_MVar", 3, " Mvar")])
+    end
     for sh in net.shuntVec
       sh.busIdx == b || continue
       push!(rows, [string("shunt ", sh.comp.cName), string("G = ", g(sh.G_shunt), " pu, B = ", g(sh.B_shunt), " pu"), ""])

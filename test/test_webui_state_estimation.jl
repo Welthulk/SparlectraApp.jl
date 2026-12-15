@@ -636,31 +636,28 @@ function run_webui_state_estimation_tests()
       r1 = start_powerflow_run(Dict{String,Any}("casefile" => case_path, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root, "se_mode" => true, "measurement_file" => mfile))
       @test r1["status"] == "succeeded"
       id1 = r1["run_id"]
-      for artifact in ("se_state.csv", "se_diagnostics.md", "se_view.md", "measurements.csv", "measurements_verdict.csv", "bus_voltages_complex.csv", "branch_flows.csv")
+      for artifact in ("se_state.csv", "se_diagnostics.md", "se_view.md", "measurements.csv", "measurements_verdict.csv", "branch_flows.csv")
           @test isfile(joinpath(root, id1, artifact))
       end
-      # the line diagram reads the results of a run from the bus and branch
-      # files; an SE run wrote none before and every box stayed without
-      # results. The bus file carries the estimated state of se_state.csv,
-      # the branch file a flow for every branch
-      se_plain = joinpath(mktempdir(), "se_state.csv")   # without its comment line
-      write(se_plain, join(filter(l -> !startswith(l, "#"), readlines(joinpath(root, id1, "se_state.csv"))), "\n"))
-      se_vm = Dict(r["bus"] => SparlectraApp._webui_csv_num(r["vm_pu"]) for r in SparlectraApp._webui_read_result_csv(se_plain))
-      ld_bus = SparlectraApp._webui_read_result_csv(joinpath(root, id1, "bus_voltages_complex.csv"))
+      # the line diagram reads the results of an SE run from se_state.csv
+      # (buses) and branch_flows.csv (flows on the estimated state); before,
+      # it looked for the power-flow files only and every box stayed empty.
+      # No bus file: its generation and load would be set values, not estimates
+      @test !isfile(joinpath(root, id1, "bus_voltages_complex.csv"))
+      se_rows = SparlectraApp._webui_read_result_csv(joinpath(root, id1, "se_state.csv"))
       ld_flow = SparlectraApp._webui_read_result_csv(joinpath(root, id1, "branch_flows.csv"))
-      @test !isempty(ld_bus) && length(ld_bus) == length(se_vm)
-      @test all(r -> isapprox(SparlectraApp._webui_csv_num(r["vm_pu"]), se_vm[r["bus_name"]]; atol = 1e-6), ld_bus)
+      @test !isempty(se_rows) && all(r -> isfinite(SparlectraApp._webui_csv_num(r["vm_pu"])) && isfinite(SparlectraApp._webui_csv_num(r["pinj_MW"])), se_rows)
       @test !isempty(ld_flow) && all(r -> isfinite(SparlectraApp._webui_csv_num(r["p_from_MW"])), ld_flow)
-      # the bus/branch CSV checkbox on Web UI jobs: an SE run writes the
-      # files and logs the export done; a power flow whose CSV export
-      # really fails (a directory takes the place of
+      # the bus/branch CSV checkbox on Web UI jobs: an SE run ignores it
+      # and logs the export skipped; a power flow whose CSV
+      # export really fails (a directory takes the place of
       # bus_voltages_complex.csv) still logs failed
       csv_events = Tuple{String,Dict{Symbol,Any}}[]
       csv_record = (event; fields...) -> (startswith(String(event), "detailed_result_csv_export") && push!(csv_events, (String(event), Dict{Symbol,Any}(fields))); nothing)
       se_job = SparlectraApp.start_webui_powerflow_run(Dict{String,Any}("casefile" => case_path, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root, "se_mode" => true, "measurement_file" => mfile, "detailed_result_csv" => true); event_callback=csv_record)
       wait(SparlectraApp._POWERFLOW_WEBUI_JOBS[se_job["run_id"]]["task"])
       @test SparlectraApp._POWERFLOW_WEBUI_JOBS[se_job["run_id"]]["status"] == "success"
-      @test [(e, get(f, :reason, nothing)) for (e, f) in csv_events if e != "detailed_result_csv_export_enabled"] == [("detailed_result_csv_exported", nothing)]
+      @test [(e, get(f, :reason, nothing)) for (e, f) in csv_events if e != "detailed_result_csv_export_enabled"] == [("detailed_result_csv_export_skipped", "se_run")]
       empty!(csv_events)
       blocked_runner = function (request; case_directory=nothing)
           mkpath(joinpath(request["output_root"], request["run_id"], "bus_voltages_complex.csv"))

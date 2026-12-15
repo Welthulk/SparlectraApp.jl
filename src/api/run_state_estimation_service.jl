@@ -2308,11 +2308,10 @@ function _run_state_estimation_service_body(
   verdict_flagged = _se_write_measurement_verdict(joinpath(output_dir, "measurements_verdict.csv"), net, artifact, diag, eliminations, res, crit_idx, config.state_estimation.zero_injection === :constraint, se_csv_format; range_rows = range_rows, not_used = not_used)
   se_phase("writing_artifacts")
   writeSEStateCSV(net; file = joinpath(output_dir, "se_state.csv"), format = String(config.output.csv_format))
-  # the bus and branch result files of a power flow, written from the
-  # estimated state: the line diagram and the CSV view read them; se_state.csv
-  # stays the file an SE-started power flow reads
+  # the branch flows on the estimated state, for the line diagram; the bus
+  # values of the diagram come from se_state.csv
   calcNetLosses!(net)
-  _write_detailed_state_csv(String(output_dir), net; format = String(config.output.csv_format), config, converged = res.converged)
+  _write_estimated_branch_flows_csv(String(output_dir), net; format = String(config.output.csv_format), config)
   ma_out = nothing
   if run_cfg.state_estimation.multi_area.mode === :two_level
     se_phase("multi_area")
