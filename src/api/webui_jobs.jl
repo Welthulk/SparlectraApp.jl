@@ -110,14 +110,16 @@ function _webui_request_run_mode(request::AbstractDict)::Union{Nothing,String}
 end
 
 ## Whether a run of this kind writes the detailed result CSV
-## (bus_voltages_complex.csv, branch_flows.csv). Only the single power-flow
+## (bus_voltages_complex.csv, branch_flows.csv). The single power-flow
 ## pipeline (`_run_sparlectra_api`) writes it: a plain power flow (run mode
-## `nothing`) and a diagnostic run. Every other kind in the dispatch of
-## `start_powerflow_run` (QSTS, state estimation, N-1 and scenario batches,
-## short circuit, import analysis, SE-started power flow) ignores the
-## checkbox, so the job logs the export as skipped for that kind instead of
-## failed. A new run kind is a skip until it is added here.
-const _WEBUI_RUN_MODES_WITH_DETAILED_CSV = Union{Nothing,String}[nothing, "diagnose"]
+## `nothing`) and a diagnostic run. A state estimation writes it always,
+## from the estimated state, because the line diagram reads its results from
+## these files. Every other kind in the dispatch of `start_powerflow_run`
+## (QSTS, N-1 and scenario batches, short circuit, import analysis,
+## SE-started power flow) ignores the checkbox, so the job logs the export as
+## skipped for that kind instead of failed. A new run kind is a skip until it
+## is added here.
+const _WEBUI_RUN_MODES_WITH_DETAILED_CSV = Union{Nothing,String}[nothing, "diagnose", "se"]
 
 _webui_run_mode_writes_detailed_csv(run_mode::Union{Nothing,String})::Bool = run_mode in _WEBUI_RUN_MODES_WITH_DETAILED_CSV
 

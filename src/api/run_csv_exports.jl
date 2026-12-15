@@ -58,7 +58,7 @@ function _check_csv_abort(abort_checker, row_count::Integer)
   return nothing
 end
 
-function _write_detailed_result_csv_artifacts_direct!(artifacts::Vector{String}, output_path::AbstractString, net::Net, result::SparlectraRunResult, config; format = "technical", abort_checker = nothing, timing_metadata = nothing)::Vector{String}
+function _write_detailed_result_csv_artifacts_direct!(artifacts::Vector{String}, output_path::AbstractString, net::Net, config; format = "technical", abort_checker = nothing, timing_metadata = nothing)::Vector{String}
   resolved_format = _resolve_detailed_csv_format(format)
   runtime_format = CsvFormatRuntime(resolved_format)
   bus_columns = _DETAILED_BUS_CSV_COLUMNS
@@ -211,12 +211,20 @@ function _write_detailed_result_csv_artifacts_direct!(artifacts::Vector{String},
 end
 
 function _write_detailed_result_csv(output_path::AbstractString, result::SparlectraRunResult; format = "technical", config = nothing, abort_checker = nothing, timing_metadata = nothing)::Vector{String}
-  resolved_format = _resolve_detailed_csv_format(format)
   result.net === nothing && throw(ArgumentError("PowerFlow result does not contain a network for detailed CSV export."))
+  return _write_detailed_state_csv(output_path, result.net; format, config, abort_checker, timing_metadata, elapsed_s = result.elapsed_s, iterations = result.iterations, converged = result.final_converged)
+end
+
+# bus_voltages_complex.csv and branch_flows.csv of the state the network
+# holds: the solved power flow, or the estimated state of a state-estimation
+# run (branch flows from calcNetLosses! on that state), so the CSV view and
+# the line diagram read both kinds of run from the same files
+function _write_detailed_state_csv(output_path::AbstractString, net::Net; format = "technical", config = nothing, abort_checker = nothing, timing_metadata = nothing, elapsed_s::Float64 = 0.0, iterations::Int = 0, converged::Bool = true)::Vector{String}
+  resolved_format = _resolve_detailed_csv_format(format)
   artifacts = ["bus_voltages_complex.csv", "branch_flows.csv"]
-  exporter = _select_detailed_csv_exporter(result.net; config)
-  exporter === :direct && return _write_detailed_result_csv_artifacts_direct!(artifacts, output_path, result.net, result, config; format = resolved_format.name, abort_checker, timing_metadata)
-  report = buildACPFlowReport(result.net; ct = result.elapsed_s, ite = result.iterations, converged = result.final_converged)
+  exporter = _select_detailed_csv_exporter(net; config)
+  exporter === :direct && return _write_detailed_result_csv_artifacts_direct!(artifacts, output_path, net, config; format = resolved_format.name, abort_checker, timing_metadata)
+  report = buildACPFlowReport(net; ct = elapsed_s, ite = iterations, converged)
   bus_columns = _DETAILED_BUS_CSV_COLUMNS
   branch_columns = _DETAILED_BRANCH_CSV_COLUMNS
   estimated_rows = length(report.nodes) + length(report.branches)

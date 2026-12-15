@@ -48,16 +48,25 @@ function _webui_read_result_csv(file::AbstractString)::Vector{Dict{String,String
   delim = occursin(';', lines[1]) ? ';' : ','
   head = split(lines[1], delim)
   rows = Dict{String,String}[]
+  # a semicolon file is written in the regional format: decimal comma and a
+  # point between thousands (a rating of 1200 MVA is "1.200"); its numbers
+  # are turned into the technical form here, text cells stay as they are
+  regional = delim == ';'
+  cell(c) = regional && occursin(_WEBUI_REGIONAL_NUMBER, c) ? replace(replace(c, '.' => ""), ',' => '.') : String(c)
   for ln in lines[2:end]
     isempty(ln) && continue
     cells = split(ln, delim)
-    push!(rows, Dict(String(h) => String(get(cells, k, "")) for (k, h) in enumerate(head)))
+    push!(rows, Dict(String(h) => cell(get(cells, k, "")) for (k, h) in enumerate(head)))
   end
   return rows
 end
 
-# a number of a result CSV, NaN when empty; a semicolon file writes a decimal comma
-_webui_csv_num(s::AbstractString) = (v = tryparse(Float64, replace(s, ',' => '.')); v === nothing ? NaN : v)
+# a number in the regional format: optional sign, digits with thousands
+# points, optional decimal comma and exponent
+const _WEBUI_REGIONAL_NUMBER = r"^[+-]?\d{1,3}(\.\d{3})*(,\d+)?([eE][+-]?\d+)?$|^[+-]?\d+(,\d+)?([eE][+-]?\d+)?$"
+
+# a number of a result CSV (technical form, see _webui_read_result_csv), NaN when empty
+_webui_csv_num(s::AbstractString) = (v = tryparse(Float64, s); v === nothing ? NaN : v)
 
 _webui_fmt(x::Real, d::Int) = isnan(x) ? "-" : Printf.format(Printf.Format("%.$(d)f"), x)
 
