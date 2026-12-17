@@ -7,7 +7,9 @@ name: text check
 
 on:
   push:
-  pull_request_target:
+  # pull_request, not pull_request_target: GitHub refuses the latter on
+  # public repositories without an Actions policy (startup failure)
+  pull_request:
     types: [opened, edited, reopened, synchronize]
   issues:
     types: [opened, edited]
@@ -38,7 +40,7 @@ jobs:
       # events of pull requests from forks never check out their code
       - name: Checkout
         if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - name: Check
@@ -47,9 +49,9 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
           LC_ALL: C.UTF-8
-          # reviews on pull requests from forks get no secret; they are
-          # skipped here and checked by the owner's daily check instead
-          FORK_REVIEW: ${{ (github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment') && github.event.pull_request.head.repo.full_name != github.repository }}
+          # pull requests from forks and their reviews get no secret; they
+          # are skipped here and checked by the owner's daily check instead
+          FORK_REVIEW: ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'pull_request_review_comment') && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           set +x
           if [ "$FORK_REVIEW" = true ]; then echo "text check skipped"; exit 0; fi
