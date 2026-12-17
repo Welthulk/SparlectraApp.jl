@@ -279,6 +279,22 @@ function run_legacy_webui_tests()
             page60 = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=sp_case60.scf.json"; output_root=root, runtime=rt).body))
             @test occursin("id=\"se-k-eliminate\" value=\"3.0\"", page60)
 
+            # a case WITH a case configuration file takes its case-scope keys
+            # from that file over the defaults, not from configuration.yaml: the
+            # section shows the defaults (3.0, 5) under a configuration with 3.5
+            # and 0, and a save of those shown values leaves them shown. It
+            # showed 3.5 and 0 again after saving 3 and 5 (the save dropped the
+            # defaults as inherited).
+            write(joinpath(casedir, "sp_case60.config.yaml"), "config_version: 1\nscope: case\ncase: sp_case60.scf.json\n")
+            page60_file = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=sp_case60.scf.json"; output_root=root, runtime=rt_yaml).body))
+            @test occursin("id=\"se-k-eliminate\" value=\"3.0\"", page60_file)
+            @test occursin("name=\"se_max_eliminations\" value=\"5\"", page60_file)
+            save60 = Dict{String,Any}("casefile" => "sp_case60.scf.json", "config_file" => config_path, "settings_target" => "this_case", "return_to" => "runs", "se_k_eliminate" => "3.0", "se_max_eliminations" => "5")
+            @test SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save", save60; output_root=root, runtime=rt_yaml).status == 303
+            page60_saved = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=sp_case60.scf.json"; output_root=root, runtime=rt_yaml).body))
+            @test occursin("id=\"se-k-eliminate\" value=\"3.0\"", page60_saved)
+            @test occursin("name=\"se_max_eliminations\" value=\"5\"", page60_saved)
+
             # regression (already true, kept per the issue): power_flow.solver in
             # the case sidecar reaches the run without touching Settings. The
             # shipped sp_case* demos carry active controllers, which an apslf

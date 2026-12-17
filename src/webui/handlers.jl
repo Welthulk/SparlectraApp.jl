@@ -2962,7 +2962,22 @@ function _webui_se_form_state(query::AbstractDict; output_root::AbstractString, 
   # Precedence: sticky > case form block > resolved configuration > default.
   gen_values = Dict{String,String}()
   if !isempty(selected)
-    for (k, v) in _webui_config_field_values(config_file)
+    config_values = _webui_config_field_values(config_file)
+    # a case with a case configuration file takes its case-scope keys from
+    # that file over the packaged defaults, never from the configuration
+    # file (resolve_config, the save plan, webui_form_state with
+    # case_scope_from_defaults). Showing the configuration file's value
+    # here made a save of the shown default a no-op: the save dropped it as
+    # inherited and the page showed the configuration file's value again
+    # (k_eliminate 3.5 and max_eliminations 0 came back after saving 3 and 5).
+    if _webui_case_has_config_file(selected, directory)
+      default_values = _webui_config_field_values(DEFAULT_SPARLECTRA_CONFIG_PATH)
+      for (config_key, field, _) in _WEBUI_FORM_CONFIG_FIELDS
+        scf_is_case_config_key(config_key) || continue
+        haskey(default_values, field) ? (config_values[field] = default_values[field]) : delete!(config_values, field)
+      end
+    end
+    for (k, v) in config_values
       gen_values[String(k)] = _webui_form_string(v)
     end
     for (k, v) in _webui_case_config_field_values(selected, directory)
