@@ -3252,8 +3252,13 @@ function _webui_qsts_tests()
       @test occursin("href=\"/powerflow/result/$(run_id)\"", overview_text)
       @test occursin("href=\"/powerflow/artifacts/$(run_id)\"", overview_text)
       @test replace(overview_text, r"<nav class=\"artifact-back\".*?</nav>" => "") == read(joinpath(od, "qsts_overview.html"), String)
-      plot_refs = [m[1] for m in eachmatch(r"<object type=\"image/svg\+xml\" data=\"([^\"]+)\"", overview_text)]
-      @test length(plot_refs) == md["qsts_plots"]
+      # every chart is reachable from the overview once: embedded (controllers
+      # and elements outside their band) or as a link
+      embedded = [m[1] for m in eachmatch(r"<object type=\"image/svg\+xml\" data=\"([^\"]+)\"", overview_text)]
+      linked = [m[1] for m in eachmatch(r"<a href=\"(qsts_plots/[^\"]+)\"", overview_text)]
+      plot_refs = vcat(embedded, linked)
+      @test length(plot_refs) == length(unique(plot_refs)) == md["qsts_plots"]
+      @test length(embedded) <= 3 * SparlectraApp._QSTS_OVERVIEW_MAX_CHARTS
       overview_base = overview_href[1][1:findlast('/', overview_href[1])]
       plot_responses = [SparlectraApp.route_sparlectra_webui("GET", overview_base * ref; output_root = root, runtime = rt) for ref in plot_refs]
       @test all(r -> r.status == 200 && any(h -> h.first == "Content-Type" && startswith(h.second, "image/svg+xml"), r.headers), plot_responses)
