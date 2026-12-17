@@ -31,6 +31,10 @@ const _QSTS_OVERVIEW_FILE = "qsts_overview.html"
 # the size of every chart the service and the chart route draw
 const _QSTS_CHART_WIDTH = 720
 const _QSTS_CHART_HEIGHT = 260
+# the overview embeds at most this many charts per element kind; every
+# chart is one request when the page opens, and a large network has
+# thousands (3448 on a 1354-bus case stalled the Web UI)
+const _QSTS_OVERVIEW_MAX_CHARTS = 50
 
 # The companion control file of a series: `<series>.control.yaml` next to
 # it, the series name without `.qsts.zip` (any other name without its last
@@ -203,9 +207,27 @@ end
 _qsts_html_escape(s) = replace(string(s), "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
 _qsts_fmt(x) = x === nothing ? "n/a" : (isinteger(x) ? string(Int(x)) : @sprintf("%.4g", x))
 
-# the overview: summary, notes, metrics and switching counts, then the SVG
-# of every element grouped by kind (embedded with <object>, so the
-# tooltips of the points work when the run folder or its ZIP is opened)
+# true when the main quantity of a view element leaves its band in any step:
+# a bus voltage outside the voltage band, a branch loading above the limit;
+# a controller counts as never violating (it is always charted)
+function _qsts_element_violates(view::AbstractDict, el::AbstractDict)::Bool
+  q = String(get(el, "main", ""))
+  q in ("vm_pu", "loading_pct") || return false
+  band = _qsts_view_band(view, q)
+  band === nothing && return false
+  lo, hi = band
+  raw = get(get(el, "values", Dict{String,Any}()), q, nothing)
+  raw isa AbstractVector || return false
+  return any(x -> x !== nothing && ((isfinite(lo) && x < lo) || (isfinite(hi) && x > hi)), raw)
+end
+
+# the overview: summary, notes, metrics and switching counts, then per
+# element kind the charts (embedded with <object>, so the tooltips of the
+# points work when the run folder or its ZIP is opened) of the controllers
+# and of the elements that leave their band, at most
+# _QSTS_OVERVIEW_MAX_CHARTS per kind; every other element is a link to its
+# chart. The Web UI serves the page without script, so the charts cannot
+# load lazily: each embedded chart is a request when the page opens.
 function _qsts_overview_html(r::QstsResult, view::AbstractDict, summary, control_note::AbstractString, freq_line::AbstractString)::String
   io = IOBuffer()
   title = string("QSTS overview: ", r.name)
@@ -237,8 +259,21 @@ function _qsts_overview_html(r::QstsResult, view::AbstractDict, summary, control
     els = [el for el in view["elements"] if haskey(el, "plot") && (kind == "branch" ? !(el["kind"] in ("controller", "bus")) : el["kind"] == kind)]
     isempty(els) && continue
     println(io, "<h2>", heading, "</h2>")
-    for el in els
-      println(io, "<figure><object type=\"image/svg+xml\" data=\"", _qsts_html_escape(el["plot"]), "\"></object><figcaption>", _qsts_html_escape(el["name"]), "</figcaption></figure>")
+    charted = kind == "controller" ? els : filter(el -> _qsts_element_violates(view, el), els)
+    shown = charted[1:min(end, _QSTS_OVERVIEW_MAX_CHARTS)]
+    if kind != "controller"
+      println(io, "<p>", length(charted), " of ", length(els), " outside the band", length(shown) < length(charted) ? string(", the first ", length(shown), " as charts") : "", "; the others as links.</p>")
+    elseif length(shown) < length(els)
+      println(io, "<p>The first ", length(shown), " of ", length(els), " as charts, the others as links.</p>")
+    end
+    for el in shown
+      println(io, "<figure><object type=\"image/svg+xml\" data=\"", _qsts_html_escape(el["plot"]), "\" width=\"", _QSTS_CHART_WIDTH, "\" height=\"", _QSTS_CHART_HEIGHT, "\"></object><figcaption>", _qsts_html_escape(el["name"]), "</figcaption></figure>")
+    end
+    rest = filter(el -> !any(s -> s === el, shown), els)
+    if !isempty(rest)
+      println(io, "<p class=\"qsts-links\">")
+      println(io, join((string("<a href=\"", _qsts_html_escape(el["plot"]), "\">", _qsts_html_escape(el["name"]), "</a>") for el in rest), " ·\n"))
+      println(io, "</p>")
     end
   end
   println(io, "</body>\n</html>")
@@ -263,7 +298,8 @@ Writes the files of [`writeQstsResults`](@ref) (CSV format of the run
 configuration), the element view `qsts_view.json`, one SVG per element
 under `qsts_plots/` with its main quantity ([`qstsChart`](@ref): bus
 `vm_pu`, branch `loading_pct`, controller `position`), `qsts_overview.html`
-and a `run.log` that names the companion file. The metadata carries
+(the charts of the controllers and of the elements outside their band, at
+most 50 per kind, every other chart as a link) and a `run.log` that names the companion file. The metadata carries
 `run_mode = "qsts"`, the counts of the summary and the default charts of
 the result page.
 
