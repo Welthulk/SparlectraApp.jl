@@ -798,6 +798,8 @@ function test_configuration_webui_keys_both_directions()
       "cgmes_import.map_energy_source" => "CGMES import switch for deliveries that carry generation as EnergySource; set via configuration.yaml or the case sidecar",
       "cgmes_import.map_power_electronics" => "CGMES import switch for CGMES 3.0 deliveries with PowerElectronicsConnection; set via configuration.yaml or the case sidecar",
       "cgmes_import.shunt_control" => "CGMES import switch for the bank regulators of a delivery; set via configuration.yaml or the case sidecar",
+      "cgmes_import.tap_control" => "CGMES import switch for the tap changer regulators of a delivery; set via configuration.yaml or the case sidecar",
+      "cgmes_import.machine_control" => "CGMES import switch for the remote voltage control of machines; set via configuration.yaml or the case sidecar",
       "power_flow.plausibility.vmin_warn" => "threshold of the plausibility warning after a converged run; set via configuration.yaml or the case sidecar",
       "state_estimation.sigma_by_voltage_level" => "a table, not a scalar field: the sigma table of the State Estimation section posts it (se_sigma_lvl_* fields), the run takes it as an override and Save settings writes it into the case configuration",
       "state_estimation.tap_estimation.exclude" => "a table, not a scalar field: the tap estimation table of the Case page posts it (se_tap_trafo_* fields) and Save case options writes the unchecked transformers into the case configuration",
