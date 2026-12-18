@@ -69,7 +69,13 @@ function buildSysimage(; dry_run::Bool = false, quiet::Bool = false)
   # would build the new image incrementally on top of the old one instead of
   # on the stock Julia image.
   exe = joinpath(Sys.BINDIR, Base.julia_exename())
-  cmd = dry_run ? `$(exe) --startup-file=no --project=$(pkgroot) $(script) --dry-run` : `$(exe) --startup-file=no --project=$(pkgroot) $(script)`
+  # An installed package (and a checkout without a Manifest.toml) has no
+  # resolved environment of its own: the child would not find Sparlectra.
+  # Then the environment of the calling session is used, which has just
+  # loaded this package and so resolves the same Sparlectra.
+  manifests = joinpath.(pkgroot, ["Manifest.toml", "Manifest-v$(VERSION.major).$(VERSION.minor).toml"])
+  project = any(isfile, manifests) ? pkgroot : something(Base.active_project(), pkgroot)
+  cmd = dry_run ? `$(exe) --startup-file=no --project=$(project) $(script) --dry-run` : `$(exe) --startup-file=no --project=$(project) $(script)`
   io_out = quiet ? devnull : stdout
   io_err = quiet ? devnull : stderr
   # the image warms every path (state estimation, APSLF, DC, service layer,
