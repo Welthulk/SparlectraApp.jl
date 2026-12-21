@@ -72,6 +72,22 @@ server = start_sparlectra_webui(open_browser = true)
 
 `close(server)` stops a Web UI started from the REPL.
 
+## Screenshots
+
+Cases come from the local cache, from an upload (MATPOWER, DTF, CGMES ZIP,
+PowSyBl IIDM `.xiidm`) or are fetched by name; IIDM files are read in Julia,
+no Python is needed. Case, settings, runs and the result of a run:
+
+[![Sparlectra Web UI: case, settings, run and result](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_overview.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_overview.png)
+
+Every run file opens in the browser: CSV as a sortable table, Markdown rendered.
+
+[![Sparlectra Web UI: CSV table, measurement verdict and Markdown report of a run](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_artifacts.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_artifacts.png)
+
+A QSTS run shows its controllers, switching counts and a time-series chart per element.
+
+[![Sparlectra Web UI: QSTS run with time-series chart](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_qsts.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_qsts.png)
+
 ## Run API
 
 ```julia
