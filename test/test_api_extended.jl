@@ -198,7 +198,7 @@ function run_api_extended_tests()
 
       casefile = _write_api_test_case_ext(joinpath(tmpdir, "case_api.m"))
       template = joinpath(tmpdir, "config_template.yaml")
-      cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, template)
+      chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, template), 0o644)
       template_before = read(template, String)
       output_dir = joinpath(tmpdir, "success")
 
@@ -1229,7 +1229,7 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
     mktempdir() do tmpdir
       casefile = _write_api_test_case_ext(joinpath(tmpdir, "case_service.m"))
       config_file = joinpath(tmpdir, "service_config.yaml")
-      cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, config_file)
+      chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, config_file), 0o644)
       output_root = joinpath(tmpdir, "powerflow_service")
 
       @testset "Web UI case resolution" begin (function ()

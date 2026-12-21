@@ -1458,7 +1458,7 @@ form:
     mktempdir() do tmpdir
       casefile = _write_webui_test_case(joinpath(tmpdir, "case_webui.m"))
       config_file = joinpath(tmpdir, "config_template.yaml")
-      cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, config_file)
+      chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, config_file), 0o644)
       output_root = joinpath(tmpdir, "runs")
       form = _webui_test_form(casefile, config_file, output_root)
 

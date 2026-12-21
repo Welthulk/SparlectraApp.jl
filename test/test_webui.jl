@@ -244,7 +244,7 @@ function run_webui_fast_tests()
             ro_root = joinpath(mktempdir(), "runs")
             ro_config = SparlectraApp.default_webui_config_path(ro_root)
             mkpath(dirname(ro_config))
-            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, ro_config)
+            chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, ro_config), 0o644)
             chmod(ro_config, 0o444)
             SparlectraApp._provision_webui_runtime!(ro_root, nothing)
             @test filemode(ro_config) & 0o200 != 0
@@ -325,7 +325,7 @@ function run_webui_fast_tests()
             # case target writes machine-scope keys to the configuration file,
             # and the packaged template must never be that file
             cfg_rt = joinpath(root, "rt.configuration.yaml")
-            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_rt)
+            chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_rt), 0o644)
             rt = (; case_directory=cache, config_file=cfg_rt, operation_log=SparlectraApp.webui_operation_log_path(root), startup_config_error=nothing, runner=SparlectraApp.start_powerflow_run)
             resp = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save", Dict{String,Any}("casefile" => "sp_case14.scf.json", "settings_target" => "this_case", "power_flow_max_iter" => "44"); output_root=root, runtime=rt)
             @test resp.status in (302, 303)
@@ -414,7 +414,7 @@ function run_webui_fast_tests()
             @test !haskey(Sparlectra.load_case_config(joinpath(cache, "sp_case14.scf.json")), "output.logfile_results")
             # the general target merges into the YAML with a backup
             cfg = joinpath(root, "configuration.yaml")
-            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg)
+            chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg), 0o644)
             resp3 = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save", Dict{String,Any}("settings_target" => "general", "config_file" => cfg, "power_flow_autodamp_min" => "0.09"); output_root=root)
             @test resp3.status in (302, 303)
             @test occursin("autodamp_min: 0.09", read(cfg, String))
@@ -550,7 +550,7 @@ function run_webui_fast_tests()
             mkpath(root)
             cp(abspath(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case14.scf.json")), joinpath(cache, "sp_case14.scf.json"))
             cfg = joinpath(root, "configuration.yaml")
-            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg)
+            chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg), 0o644)
             rt = (; case_directory = cache, config_file = cfg, operation_log = SparlectraApp.webui_operation_log_path(root), startup_config_error = nothing, runner = SparlectraApp.start_powerflow_run)
             page(q) = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/settings?casefile=sp_case14.scf.json" * q; output_root = root, runtime = rt).body))
             max_iter(html) = (m = match(r"name=\"power_flow_max_iter\"[^>]*value=\"(\d+)\"", html); m === nothing ? "" : String(m.captures[1]))
@@ -856,7 +856,7 @@ function run_webui_fast_tests()
             # a save with the case target may write machine-scope keys to the
             # configuration file: never the packaged template
             cfg_rt = joinpath(root, "rt.configuration.yaml")
-            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_rt)
+            chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_rt), 0o644)
             rt = (; case_directory=cases, config_file=cfg_rt, operation_log=SparlectraApp.webui_operation_log_path(root), startup_config_error=nothing, runner=SparlectraApp.start_powerflow_run)
             # a configuration that sets the frequency key away from the default
             cfg60 = joinpath(root, "conf60.yaml")
@@ -1235,7 +1235,7 @@ function run_webui_fast_tests()
 
             mktempdir() do dir
                 file = joinpath(dir, "configuration.yaml")
-                cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, file)
+                chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, file), 0o644)
                 @test SparlectraApp._webui_window_geometry(file) == SparlectraApp._WEBUI_DEFAULT_WINDOW_GEOMETRY
                 form(; kw...) = Dict{String,String}("window_width" => "1234", "window_height" => "876", "window_x" => "12", "window_y" => "-34", "window_hidden" => "0",
                     (String(k) => v for (k, v) in kw)...)
@@ -1999,7 +1999,7 @@ function run_webui_fast_tests()
             @test saved["power_flow.qlimits.enabled"] === false
             @test !haskey(saved, "power_flow.qlimits.enforcement_mode")
             cfg_general = joinpath(root, "configuration.yaml")
-            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_general)
+            chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_general), 0o644)
             resp_general = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save", Dict{String,Any}("settings_target" => "general", "config_file" => cfg_general, "power_flow_qlimits_enabled" => "true", "power_flow_qlimits_enforcement_mode" => "off"); output_root=root)
             @test resp_general.status in (302, 303)
             general_cfg = Sparlectra.load_sparlectra_config(cfg_general; reload=true)

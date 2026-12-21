@@ -219,7 +219,7 @@ function run_legacy_webui_tests()
             # se_eliminations = 0 - the issue's own regression: it eliminated a row
             # although the file said 0.
             config_path = joinpath(dir, "config.yaml")
-            cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, config_path)
+            chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, config_path), 0o644)
             open(config_path, "a") do io
                 println(io, "state_estimation:")
                 println(io, "  k_eliminate: 3.5")

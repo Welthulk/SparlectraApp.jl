@@ -254,7 +254,7 @@ function run_scf_tests()
     @test sc_default_lines[1] == "bus,vn_kV,island,status,c,zk_ohm,rx_ratio,ik_kA,sk_MVA,kappa,ip_kA,flagged,reasons,lower_bound"
     @test !occursin(';', sc_default_lines[2])
     cfg_de = joinpath(d, "config_excel_de.yaml")
-    cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_de)
+    chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, cfg_de), 0o644)
     open(cfg_de, "a") do io
       println(io, "output:")
       println(io, "  csv_format: excel_de")

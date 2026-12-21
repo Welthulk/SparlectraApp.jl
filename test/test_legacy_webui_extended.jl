@@ -15,7 +15,7 @@ function run_legacy_webui_extended_tests()
       mktempdir() do dc_tmpdir
         dc_casefile = _write_webui_test_case(joinpath(dc_tmpdir, "case_webui_dc.m"))
         dc_config_file = joinpath(dc_tmpdir, "config_template.yaml")
-        cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, dc_config_file)
+        chmod(cp(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, dc_config_file), 0o644)
         dc_output_root = joinpath(dc_tmpdir, "runs")
 
         # the only run of solver=dc through the service: the POST terminates,
