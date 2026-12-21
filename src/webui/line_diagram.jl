@@ -272,10 +272,10 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
 end
 
 # The note of the Line diagram buttons while no layout renderer is
-# registered. Sparlectra keeps the layout but does not draw it; the drawing
-# package is not part of the open-source package. The linked page names how
-# to get it.
-const _WEBUI_LINE_DIAGRAM_NOTE = "Line diagram drawing is not part of the open-source package. It is available on request."
+# registered. SparlectraDiagram, a dependency of the application, registers
+# itself when it loads, so the note shows only when a session unregistered it
+# or the package failed to load.
+const _WEBUI_LINE_DIAGRAM_NOTE = "No line diagram renderer is registered in this session."
 
 """
     _webui_line_diagram_info_html(; open = false) -> String

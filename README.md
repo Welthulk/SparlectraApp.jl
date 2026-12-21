@@ -97,9 +97,11 @@ A QSTS run shows its controllers, switching counts and a time-series chart per e
 [![Sparlectra Web UI: QSTS run with time-series chart](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_qsts.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_qsts.png)
 
 The **Line diagram** buttons draw the net of the case with the results of the
-run when the package
-[SparlectraDiagram](https://github.com/Welthulk/Sparlectra.jl/tree/main/lib/SparlectraDiagram)
-is in the environment and `SPARLECTRA_LINE_DIAGRAM=SparlectraDiagram` is set.
+run. The drawing is the package
+[SparlectraDiagram](https://github.com/Welthulk/Sparlectra.jl/tree/main/lib/SparlectraDiagram),
+a dependency of the application from 2.0.1 on (2.0.0 draws it only when the
+package is in the environment and `SPARLECTRA_LINE_DIAGRAM=SparlectraDiagram`
+is set).
 Bus voltages of `sp_case14` and `sp_case118`, and the branch loading of
 `sp_case118`:
 

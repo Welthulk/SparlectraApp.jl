@@ -194,7 +194,7 @@ const WEBUI_HELP_TOPICS = Dict(
   "webui.detailed_result_csv_format" => (label = "CSV format (every CSV file of a run)", hint = "Delimiter and decimal separator of every CSV a run writes: auto (default, regional settings), technical, excel_de or excel_us. A machine-wide setting.", doc = "webui_reference/#webui-output-modes"),
   "webui.update_check" => (label = "Check for updates", hint = "Asks GitHub for the latest release, only on this click. An installed copy can install it after a confirm; a git checkout shows the commands.", doc = "webui_reference/#webui_update"),
   # the link in the info box of the Line diagram buttons without a renderer
-  "webui.line_diagram" => (label = "Line diagram", hint = "Opens the diagram layout of the case drawn by a layout renderer. The drawing is not part of the open-source package; it is available on request.", doc = "line_diagram_drawing/#line_diagram_drawing"),
+  "webui.line_diagram" => (label = "Line diagram", hint = "Opens the single-line diagram of the case, drawn by SparlectraDiagram, with the results of the last run on click.", doc = "line_diagram_drawing/#line_diagram_drawing"),
   "webui.export_cgmes" => (label = "CGMES export artifact", hint = "Write the case as one re-importable CGMES delivery (EQ, TP, SSH, SV in a ZIP) into the run's artifacts, for every case format and also on non-converged runs.", doc = "cgmes_export/#cgmes-export-webui"),
 )
 
