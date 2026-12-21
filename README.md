@@ -1,5 +1,13 @@
 # SparlectraApp.jl
 
+[![main](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FWelthulk%2FSparlectraApp.jl%2Fmain%2FProject.toml&query=%24.version&label=main&color=orange)](https://github.com/Welthulk/SparlectraApp.jl/blob/main/Project.toml)
+[![Release](https://img.shields.io/github/v/release/Welthulk/SparlectraApp.jl?label=release)](https://github.com/Welthulk/SparlectraApp.jl/releases)
+[![CI](https://github.com/Welthulk/SparlectraApp.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/Welthulk/SparlectraApp.jl/actions/workflows/CI.yml)
+[![Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://welthulk.github.io/Sparlectra.jl/)
+[![Julia](https://img.shields.io/badge/Julia-1.12-9558B2?logo=julia&logoColor=white)](https://julialang.org)
+[![License](https://img.shields.io/github/license/Welthulk/SparlectraApp.jl)](LICENSE)
+[![Sponsor](https://img.shields.io/github/sponsors/Welthulk?label=sponsor&logo=githubsponsors)](https://github.com/sponsors/Welthulk)
+
 The application layer of [Sparlectra.jl](https://github.com/Welthulk/Sparlectra.jl):
 
 - the local **Web UI**: case management, runs, results and run history in the browser,
@@ -88,6 +96,17 @@ A QSTS run shows its controllers, switching counts and a time-series chart per e
 
 [![Sparlectra Web UI: QSTS run with time-series chart](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_qsts.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/docs/src/assets/webui_qsts.png)
 
+The **Line diagram** buttons draw the net of the case with the results of the
+run when the package
+[SparlectraDiagram](https://github.com/Welthulk/Sparlectra.jl/tree/main/lib/SparlectraDiagram)
+is in the environment and `SPARLECTRA_LINE_DIAGRAM=SparlectraDiagram` is set.
+Bus voltages of `sp_case14` and `sp_case118`, and the branch loading of
+`sp_case118`:
+
+| sp_case14, voltage | sp_case118, voltage | sp_case118, loading |
+|---|---|---|
+| [![Line diagram of sp_case14 with bus voltages](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/lib/SparlectraDiagram/docs/images/line_diagram_sp_case14_voltage.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/lib/SparlectraDiagram/docs/images/line_diagram_sp_case14_voltage.png) | [![Line diagram of sp_case118 with bus voltages](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/lib/SparlectraDiagram/docs/images/line_diagram_sp_case118_voltage.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/lib/SparlectraDiagram/docs/images/line_diagram_sp_case118_voltage.png) | [![Line diagram of sp_case118 with branch loading](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/lib/SparlectraDiagram/docs/images/line_diagram_sp_case118_loading.png)](https://raw.githubusercontent.com/Welthulk/Sparlectra.jl/main/lib/SparlectraDiagram/docs/images/line_diagram_sp_case118_loading.png) |
+
 ## Run API
 
 ```julia
@@ -137,4 +156,11 @@ AI coding tools are used as an aid during development. Substantial parts of the 
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 or later, see [LICENSE](LICENSE).
+Versions up to 2.0.0 were released under the Apache License 2.0. Other
+licence terms are available on request.
+
+## Sponsoring
+
+The development is supported through
+[GitHub Sponsors](https://github.com/sponsors/Welthulk).
