@@ -3318,7 +3318,7 @@ function _webui_short_circuit_status_tests()
   # with a layout, and on neither for a case without one. With
   # the stub it links to the diagram page, and that page (by case file and by
   # run) shows what the stub drew; without a renderer the button opens the
-  # info box (the drawing is not part of the open-source package) and both
+  # info box (no renderer registered) and both
   # addresses answer with the same box. With the result CSVs of a run
   # (semicolon and decimal comma as a German locale writes them) the value
   # boxes add a result column, kV with two and MW with three decimals, to the
@@ -3330,7 +3330,7 @@ function _webui_short_circuit_status_tests()
       items = net.layout.diagrams[diagram].items
       string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"", width, "\">", join((string("<g data-kind=\"", it.kind, "\" data-index=\"", it.index, "\"><title>", layout_item_info(net, it).name, "</title></g>") for it in items if it.index != 0)), "</svg>")
     end
-    note = "Line diagram drawing is not part of the open-source package. It is available on request."
+    note = "No line diagram renderer is registered in this session."
     previous = layout_renderer()
     run_id = "ld_test_run"
     try

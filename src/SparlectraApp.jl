@@ -14,6 +14,10 @@ using Sparlectra
 # the format adapters (MATPOWER, DTF, PowSyBl, CGMES, PGM): their importers
 # and configuration sections register with the core when the package loads
 using SparlectraAdapters
+# the batch studies and the line diagram renderer; SparlectraDiagram registers
+# itself as the layout renderer when it is loaded
+using SparlectraBatch
+using SparlectraDiagram
 # N-1, scenarios, the batches and the QSTS engine: the provisional submodule
 # Sparlectra.Batch (the package SparlectraBatch from Sparlectra 2.1.0 on)
 using Sparlectra.Batch
