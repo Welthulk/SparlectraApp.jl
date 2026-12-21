@@ -510,6 +510,29 @@ $(latency_banner)<main class="$(main_class)"$(refresh_attrs)>$(back_button)<h1>$
 </script>$(_WEBUI_BUSY_FORM_SCRIPT)$(_WEBUI_FILE_FIELD_SCRIPT)$(_WEBUI_HELP_SEARCH_SCRIPT)</body></html>"""
 end
 
+# true for a package extension: Julia records it in the extension table
+# of its parent, and it has no entry point of its own
+_webui_is_package_extension(id::Base.PkgId)::Bool = any(p -> p.first == id, pairs(Base.EXT_PRIMED)) || Base.locate_package(id) === nothing || endswith(id.name, "Ext")
+
+# The Sparlectra packages loaded in this session besides the library and the
+# application, which have rows of their own: SparlectraAdapters always,
+# SparlectraBatch, SparlectraDiagram and others when the session loaded them.
+# Read from the loaded modules, so a package loaded later (a line diagram
+# renderer) appears on the next page without a list to maintain.
+function _webui_loaded_sparlectra_packages()::Vector{Tuple{String,String}}
+  rows = Tuple{String,String}[]
+  for (id, mod) in Base.loaded_modules
+    name = id.name
+    (startswith(name, "Sparlectra") && name != "Sparlectra" && name != "SparlectraApp") || continue
+    # a package extension (SparlectraKLUExt) is part of its parent package
+    # and carries the parent's version: no row of its own
+    _webui_is_package_extension(id) && continue
+    version = pkgversion(mod)
+    push!(rows, (name, version === nothing ? "unknown" : string("v", version)))
+  end
+  return sort!(unique!(rows))
+end
+
 function _webui_powerflow_info_menu(; output_root::AbstractString, config_file::AbstractString, case_directory::AbstractString, operation_log::AbstractString)::String
   # Which build is actually serving this page. The header carries the same
   # three facts, but a user reporting a defect reads the info panel, and
@@ -538,7 +561,7 @@ function _webui_powerflow_info_menu(; output_root::AbstractString, config_file::
 <dl>
 <dt>Version</dt><dd><code>Sparlectra.jl v$(_webui_escape(string(version())))</code></dd>
 <dt>Application</dt><dd><code>SparlectraApp v$(_webui_escape(string(pkgversion(@__MODULE__))))</code></dd>
-<dt>AnalyticLoadFlow</dt><dd><code>v$(_webui_escape(string(pkgversion(AnalyticLoadFlow))))</code> <a href=\"https://github.com/SOPTIM/AnalyticLoadFlow.jl\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub</a></dd>
+$(join(("<dt>$(_webui_escape(name))</dt><dd><code>$(_webui_escape(version))</code></dd>\n" for (name, version) in _webui_loaded_sparlectra_packages())))<dt>AnalyticLoadFlow</dt><dd><code>v$(_webui_escape(string(pkgversion(AnalyticLoadFlow))))</code> <a href=\"https://github.com/SOPTIM/AnalyticLoadFlow.jl\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub</a></dd>
 <dt>Julia</dt><dd><code>$(_webui_escape(string(VERSION)))</code></dd>
 <dt>Commit</dt><dd><code>$(_webui_escape(commit_text))</code></dd>
 <dt>Started from</dt><dd><code>$(_webui_escape(flavor_text))</code> <a href=\"/webui/sysimage\">Sysimage</a></dd>

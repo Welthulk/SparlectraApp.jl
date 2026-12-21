@@ -332,6 +332,8 @@ function run_legacy_webui_tests()
                 # and the application package, which has its own version;
                 # the header bar names the application and the library
                 @test occursin("<dt>Application</dt><dd><code>SparlectraApp v$(pkgversion(SparlectraApp))</code></dd>", body)
+                # and every other Sparlectra package the session loaded
+                @test occursin("<dt>SparlectraAdapters</dt><dd><code>v$(pkgversion(SparlectraApp.SparlectraAdapters))</code></dd>", body)
                 @test occursin("Sparlectra.jl v$(Sparlectra.version())", body)
             end
             # error pages carry it as well: they are where a user looks for the
