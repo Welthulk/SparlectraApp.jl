@@ -1564,7 +1564,7 @@ end
 # the two CGMES selects) curated option labels; the strings are the ones
 # the former hand-written fieldsets carried
 const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
-  "cgmes_start_values" => (label = "CGMES start values", title = "auto uses the delivery's own SvVoltage state when it carries one and the DC start otherwise; sv, dc and flat force one of them.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = Dict("auto" => "Automatic (SV state when available, else DC start, default)", "sv" => "Imported SV state", "dc" => "DC start", "flat" => "Flat start")),
+  "cgmes_start_values" => (label = "CGMES start values", title = "auto uses the delivery's own SvVoltage state when it carries one and the flat start otherwise; sv, dc and flat force one of them.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = Dict("auto" => "Automatic (SV state when available, default)", "sv" => "Imported SV state", "dc" => "DC start", "flat" => "Flat start")),
   "cgmes_require_boundary" => (label = "Require boundary set", title = "Fail the CGMES import when topology references stay unresolved (boundary set missing). Uncheck to import an incomplete delivery anyway.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
   "cgmes_infer_base_voltages" => (label = "Infer missing base voltages", title = "Reconstruct missing nominal voltages from SV voltages and transformer ratings when the delivery has no BaseVoltage catalog. Pair with an unchecked boundary set.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
   "cgmes_equivalent_injection_as_source" => (label = "Equivalent injections as source", title = "Import an EquivalentInjection on the SV angle reference node or on a boundary node as a voltage-regulating source at the SV voltage of its node, with the short-circuit power from its r/x; the one on the SV angle reference is the slack. Off, the injection stays as mapped.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
@@ -1868,7 +1868,7 @@ function render_case_page(;
   config_default = isempty(selected_config_file) ? DEFAULT_SPARLECTRA_CONFIG_PATH : selected_config_file
   info_menu = _webui_powerflow_info_menu(; output_root, config_file = config_default, case_directory = effective_case_directory, operation_log)
   import_form = """
-<form id=\"case-import-form\" method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\" class=\"panel form-grid case-import-form\">
+<form id=\"case-import-form\" method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\" class=\"panel form-grid case-import-form\" data-busy=\"Importing case files…\">
 <label class=\"span-2\">$(_webui_field_label("casefiles", "Import case files"))$(_webui_file_input("casefiles"; accept = ".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM,.uct,.UCT", multiple = true))</label>
 <div class=\"actions span-2\"><button class=\"secondary-button\" type=\"submit\">Import case files</button></div>
 </form>
@@ -1950,6 +1950,7 @@ function _webui_settings_sections_html(; profile_values, config_default, profile
 <label data-nr-only-field>$(_webui_field_label("power_flow_max_iter", "Maximum iterations"))<input name=\"power_flow_max_iter\" type=\"number\" min=\"1\" value=\"$(_webui_input_value(profile_values, "power_flow_max_iter", _webui_option_default("power_flow_max_iter")))\"></label>
 <fieldset class=\"contingency-screening-options\">
 <legend>N-1 contingency</legend>
+<details class=\"collapsible-options\"><summary>N-1 and scenario settings</summary>
 <label>$(_webui_field_label("contingency_max_iter", "Outage max iterations"))<input name=\"contingency_max_iter\" type=\"number\" step=\"1\" min=\"1\" value=\"$(_webui_input_value(profile_values, "contingency_max_iter", _webui_option_default("contingency_max_iter")))\"></label>
 <label>$(_webui_field_label("contingency_screening_mode", "Screening"))$(_webui_select("contingency_screening_mode", _webui_option_allowed_values("contingency_screening_mode"), _webui_selected(profile_values, "contingency_screening_mode", _webui_option_default("contingency_screening_mode"))))</label>
 <label>$(_webui_field_label("contingency_screening_margin_pct", "Margin to a limit (percent)"))<input name=\"contingency_screening_margin_pct\" type=\"number\" step=\"any\" min=\"0\" value=\"$(_webui_input_value(profile_values, "contingency_screening_margin_pct", _webui_option_default("contingency_screening_margin_pct")))\"></label>
@@ -1967,6 +1968,7 @@ function _webui_settings_sections_html(; profile_values, config_default, profile
 <label>$(_webui_field_label("contingency_pairs_rule", "Pair rule"))$(_webui_select("contingency_pairs_rule", _webui_option_allowed_values("contingency_pairs_rule"), _webui_selected(profile_values, "contingency_pairs_rule", _webui_option_default("contingency_pairs_rule"))))</label>
 <label>$(_webui_field_label("contingency_pairs_max_pairs", "Pair limit"))<input name=\"contingency_pairs_max_pairs\" type=\"number\" step=\"1\" min=\"1\" value=\"$(_webui_input_value(profile_values, "contingency_pairs_max_pairs", _webui_option_default("contingency_pairs_max_pairs")))\"></label>
 <p class=\"field-help\">N-1 and scenario runs only. <strong>Outage max iterations</strong> limits every outage solve; the base case keeps <strong>Maximum iterations</strong> above, so a smaller value here makes a long N-1 run faster. <code>flag</code> estimates every outage with one Woodbury-corrected Newton step on the base factorisation and solves in full only the outages whose estimate comes within the margin of a limit; <code>only</code> keeps the estimates. Off by default: a one-step estimate cannot see every outage class (a generator falling to PQ), so check the screened share on your network once before relying on it.</p>
+</details>
 </fieldset>
 <fieldset class=\"distributed-slack-options\" data-nr-only-field>
 <legend>Distributed slack</legend>
@@ -5701,7 +5703,7 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
   # measurement-set re-upload (same import path as the Case page, returning
   # to this section afterwards)
   upload_form = string(
-    "<form method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\">",
+    "<form method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\" data-busy=\"Uploading…\">",
     "<input type=\"hidden\" name=\"return_to\" value=\"stateestimation\">",
     "<input type=\"hidden\" name=\"return_case\" value=\"$(esc(selected_case))\">",
     "<label title=\"Measurement table or CSV v1. Offered for a case when its # case: line names it, when its # cgmes_model: line names the EQ model of a CGMES case, or when its file name starts with the case name and a dot; otherwise for no case.\">Upload measurement file $(_webui_file_input("casefiles"; accept = ".csv", id = "measurements"))</label> ",
@@ -5937,9 +5939,12 @@ function _webui_tap_exclusion_fieldset(table)::String
     "<fieldset class=\"span-2 se-tap-exclusion-options\"><legend>State estimation: tap estimation per transformer $(_webui_help_link("state_estimation.tap_estimation.exclude", "Tap estimation per transformer"))</legend>",
     editable ? string("<input type=\"hidden\" name=\"se_tap_trafo_n\" value=\"", length(rows), "\"><input type=\"hidden\" name=\"se_tap_machine_configured\" value=\"", table.include_machine ? "true" : "false", "\">", keep) : "",
     isempty(table.error) ? "" : string("<p class=\"alert warning\">", esc(table.error), "</p>"),
+    # collapsed by default: a large case lists hundreds of transformers
+    string("<details class=\"collapsible-options\"><summary>", length(rows), " transformer(s) with a tap changer, ", count(r -> r.estimate, rows), " estimated</summary>"),
     body,
     keep_note,
     "<p class=\"field-help\">Unchecked transformers keep their transferred step (reason excluded). Machine transformers are unchecked by default: their step is calculated after the estimation when Q is measured on every bus of the machine node, otherwise they keep their step. <em>Save case options</em> writes the choice into the case configuration (<code>state_estimation.tap_estimation.exclude</code>, <code>include_machine_transformers</code>).</p>",
+    "</details>",
     "</fieldset>",
   )
 end

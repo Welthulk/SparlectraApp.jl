@@ -532,6 +532,13 @@ button,
   font-weight: 700;
 }
 
+/* Long option blocks (N-1 settings, tap estimation per transformer) start
+   collapsed; their fields post also while closed. */
+.collapsible-options summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
 .field-indent {
   margin-left: 1.5rem;
 }
