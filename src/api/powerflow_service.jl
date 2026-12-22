@@ -256,8 +256,18 @@ resolved there through [`ensure_casefile`](@ref) and remain the executed source.
 Generated Julia cache files in that directory are hidden from the Web UI service
 path: explicit `.jl` requests resolve to a matching `.m` source when present and
 are rejected otherwise.
+
+Every run of this entry (power flow, state estimation, placement, QSTS, N-1)
+holds the garbage collector off from its start to its end, the import
+included, and switches it on again when it ends, also after an error
+([`with_gc_paused`](@ref), `runtime.gc_pause`). The memory guard of the
+pause collects once when the process grows past its limit.
 """
 function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothing,AbstractString} = nothing, case_resolver = _resolve_powerflow_casefile)::Dict{String,Any}
+  return with_gc_paused(() -> _start_powerflow_run(request; case_directory = case_directory, case_resolver = case_resolver))
+end
+
+function _start_powerflow_run(request::AbstractDict; case_directory::Union{Nothing,AbstractString} = nothing, case_resolver = _resolve_powerflow_casefile)::Dict{String,Any}
   request_start = time_ns()
   phases = Dict{Symbol,Float64}()
   cancellation_token = _service_request_value(request, "cancellation_token", nothing)

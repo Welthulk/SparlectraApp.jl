@@ -398,7 +398,9 @@ writes Excel-friendly bus-voltage and branch-flow CSV artifacts. Optional
 `detailed_result_csv_format` accepts `auto`, `technical`, `excel_de`, or `excel_us`.
 The legacy `detailed_result_csv_semicolon=true` maps to `excel_de` when the
 explicit format is omitted. Artifact generation does not change PowerFlow run
-success.
+success. The run holds the garbage collector off from the import to the
+written result and switches it on again when it ends, also after an error
+([`with_gc_paused`](@ref), `runtime.gc_pause`).
 """
 function run_sparlectra_api(;
   casefile::AbstractString,
@@ -500,9 +502,14 @@ function _run_sparlectra_api(;
 )::SparlectraApiResult
   options = _ApiRunOptions(case_format, for002_reference_file, dtf_outage_selection, dtf_outage_selection_mode, config_overrides,
     performance_timing, detailed_result_csv_format, phase_timings, cancellation_token, phase_callback, operation_callback)
-  return _run_sparlectra_api_body(String(casefile), String(config_file), String(output_dir), run_dtf_outages, compare_for002_outages,
-    write_outage_artifacts, write_outage_matpower_exports, matpower_export_requested, String(config_override_source), run_diagnostics,
-    detailed_result_csv, detailed_result_csv_semicolon, export_cgmes, run_id, options)
+  # the garbage collector is off from the import to the written result and
+  # on again when the run ends (runtime.gc_pause): one collection after the
+  # run instead of many during it
+  return with_gc_paused() do
+    _run_sparlectra_api_body(String(casefile), String(config_file), String(output_dir), run_dtf_outages, compare_for002_outages,
+      write_outage_artifacts, write_outage_matpower_exports, matpower_export_requested, String(config_override_source), run_diagnostics,
+      detailed_result_csv, detailed_result_csv_semicolon, export_cgmes, run_id, options)
+  end
 end
 
 # one run.log line naming the start keys the flat start switched off for
