@@ -194,6 +194,29 @@ function _webui_select(name, values, selected, extra_attrs::AbstractString = "")
   return "<select id=\"$(name)\" name=\"$(name)\"$(attrs)>$(options)</select>"
 end
 
+# A folded block carrying `data-remember` keeps the state its reader left it
+# in: the browser stores open or closed under the attribute's key and the
+# next page with that key starts the same way (the result page reloads while
+# a run is active, and a block the reader opened must not close each time).
+# Without a stored state the block starts as the server rendered it.
+const _WEBUI_REMEMBER_DETAILS_SCRIPT = """<script>
+(function () {
+  document.querySelectorAll('details[data-remember]').forEach(function (d) {
+    var key = 'sparlectra.details.' + d.getAttribute('data-remember');
+    try {
+      var stored = window.localStorage.getItem(key);
+      if (stored === 'open') d.open = true;
+      if (stored === 'closed') d.open = false;
+      d.addEventListener('toggle', function () {
+        window.localStorage.setItem(key, d.open ? 'open' : 'closed');
+      });
+    } catch (e) {
+      // storage switched off in the browser: the block works, it only forgets
+    }
+  });
+})();
+</script>"""
+
 # A normal form POST gives the browser nothing to show while the server
 # works, so a slow action (generating a measurement set solves the case; the
 # topology test runs several estimations) is indistinguishable from a page
@@ -507,7 +530,7 @@ $(latency_banner)<main class="$(main_class)"$(refresh_attrs)>$(back_button)<h1>$
   };
   scheduleAutoRefresh();
 })();
-</script>$(_WEBUI_BUSY_FORM_SCRIPT)$(_WEBUI_FILE_FIELD_SCRIPT)$(_WEBUI_HELP_SEARCH_SCRIPT)</body></html>"""
+</script>$(_WEBUI_BUSY_FORM_SCRIPT)$(_WEBUI_REMEMBER_DETAILS_SCRIPT)$(_WEBUI_FILE_FIELD_SCRIPT)$(_WEBUI_HELP_SEARCH_SCRIPT)</body></html>"""
 end
 
 # true for a package extension: Julia records it in the extension table
@@ -3368,12 +3391,12 @@ function render_powerflow_result(result::AbstractDict)::String
     isempty(String(run_id)) ? "" :
     "$(abort_hint)$(hard_reset)$(interrupted)<div class=\"actions\">$(abort_form)<a class=\"button\" href=\"/powerflow/artifacts/$(_webui_urlencode(run_id))\">View artifacts</a>$(diagram_link)$(bad_data_link)<a class=\"button\" href=\"/powerflow/artifact-zip/$(_webui_urlencode(run_id))\">Download all artifacts as ZIP</a><a class=\"button\" href=\"/powerflow/result/$(_webui_urlencode(run_id))\">Refresh status</a></div>"
   refresh_url = active && !isempty(String(run_id)) ? "/powerflow/result/$(_webui_urlencode(run_id))?autorefresh=1" : nothing
-  # folded for a finished successful run: the summary above says what a
-  # reader looks for first. Open while the run is active (the page reloads
-  # and would close it each time) and for a run that did not succeed, where
-  # reason and message are what is looked for.
-  details_open = active || !(status in ("success", "succeeded"))
-  details_table = "<details class=\"collapsible-options\"$(details_open ? " open" : "")><summary>Run details ($(length(detail_values)) entries)</summary><table class=\"details\">$(rows)</table></details>"
+  # folded: the summary above says what a reader looks for first. The
+  # block keeps the state the reader left it in, also across the reloads
+  # of an active run. A run that did not succeed is always open, reason and
+  # message are what is looked for there.
+  details_failed = !active && !(status in ("success", "succeeded"))
+  details_table = "<details class=\"collapsible-options\"$(details_failed ? " open" : " data-remember=\"run-details\"")><summary>Run details ($(length(detail_values)) entries)</summary><table class=\"details\">$(rows)</table></details>"
   save_section = active ? "" : _webui_case_settings_save_section(result)
   se_tap_section = active ? "" : _webui_se_tap_section(result)
   se_sigma_section = active ? "" : _webui_se_sigma_level_section(result)
