@@ -3269,7 +3269,11 @@ end
 
 function render_powerflow_result(result::AbstractDict)::String
   run_id = get(result, "run_id", "")
-  rows = join(("<tr><th>$(_webui_escape(field))</th><td>$(_webui_escape(_webui_result_value(result, field)))</td></tr>" for field in _WEBUI_RESULT_FIELDS), "")
+  # the detail table carries only the fields this run has a value for (a
+  # CGMES run has none of the DTF fields, a finished run no abort time)
+  detail_values = [(field, _webui_escape(_webui_result_value(result, field))) for field in _WEBUI_RESULT_FIELDS]
+  filter!(fv -> !isempty(strip(fv[2])), detail_values)
+  rows = join(("<tr><th>$(_webui_escape(field))</th><td>$(value)</td></tr>" for (field, value) in detail_values), "")
   status = lowercase(string(get(result, "status", "unknown")))
   active = status in _WEBUI_ACTIVE_RUN_STATUSES
   diagnose_probe = _webui_is_completed_diagnose(result)
@@ -3303,6 +3307,10 @@ function render_powerflow_result(result::AbstractDict)::String
     Tuple(live)
   else
     base = [("Run status", status_badge), case_card, phase_card, ("Solver", "<code>$(_webui_escape(solver_name))</code>")]
+    # iterations and mismatch up here: the detail table below is folded
+    iterations = get(result, "iterations", nothing)
+    mismatch = get(result, "final_mismatch", nothing)
+    iterations isa Integer && push!(base, ("Convergence", "<strong>$(iterations) iterations</strong>$(mismatch isa Real ? " · mismatch " * string(round(Float64(mismatch); sigdigits = 3)) : "")"))
     solver_name == "dc" && push!(base, ("Model", "<span class=\"status-badge status-info\">DC solution</span>"))
     solver_elapsed = _webui_solver_elapsed_seconds(result)
     solver_elapsed === nothing || push!(base, ("Solver time", "<strong>$(_webui_escape(_format_elapsed_duration(solver_elapsed)))</strong>"))
@@ -3360,6 +3368,12 @@ function render_powerflow_result(result::AbstractDict)::String
     isempty(String(run_id)) ? "" :
     "$(abort_hint)$(hard_reset)$(interrupted)<div class=\"actions\">$(abort_form)<a class=\"button\" href=\"/powerflow/artifacts/$(_webui_urlencode(run_id))\">View artifacts</a>$(diagram_link)$(bad_data_link)<a class=\"button\" href=\"/powerflow/artifact-zip/$(_webui_urlencode(run_id))\">Download all artifacts as ZIP</a><a class=\"button\" href=\"/powerflow/result/$(_webui_urlencode(run_id))\">Refresh status</a></div>"
   refresh_url = active && !isempty(String(run_id)) ? "/powerflow/result/$(_webui_urlencode(run_id))?autorefresh=1" : nothing
+  # folded for a finished successful run: the summary above says what a
+  # reader looks for first. Open while the run is active (the page reloads
+  # and would close it each time) and for a run that did not succeed, where
+  # reason and message are what is looked for.
+  details_open = active || !(status in ("success", "succeeded"))
+  details_table = "<details class=\"collapsible-options\"$(details_open ? " open" : "")><summary>Run details ($(length(detail_values)) entries)</summary><table class=\"details\">$(rows)</table></details>"
   save_section = active ? "" : _webui_case_settings_save_section(result)
   se_tap_section = active ? "" : _webui_se_tap_section(result)
   se_sigma_section = active ? "" : _webui_se_sigma_level_section(result)
@@ -3377,7 +3391,7 @@ function render_powerflow_result(result::AbstractDict)::String
   # reads like a crashed power flow, and the residual it measured (which IS
   # the answer) looks like the symptom of one.
   diagnose_probe && (runtime_notice *= "<div class=\"alert info\"><strong>This is a diagnosis, not a solve.</strong> The self-check takes exactly one step from the case's own stored voltages (<code>max_iter = 1</code>, no rescue, Q-limit handling off), so a remaining residual is the RESULT and not a failure. The numbers below therefore show one iteration and a non-zero mismatch by design; <code>diagnose.log</code> names the worst bus and what to do about it.</div>")
-  return _webui_layout(_webui_result_page_title(result), "<section class=\"panel\">$(result_summary)$(runtime_notice)<table class=\"details\">$(rows)</table>$(active_hint)$(links)$(se_chain_section)</section>$(se_observability_section)$(se_multi_area_section)$(se_placement_section)$(n1_table_section)$(qsts_section)$(se_tap_section)$(se_sigma_section)$(se_topology_section)$(save_section)"; show_back = true, refresh_url)
+  return _webui_layout(_webui_result_page_title(result), "<section class=\"panel\">$(result_summary)$(runtime_notice)$(details_table)$(active_hint)$(links)$(se_chain_section)</section>$(se_observability_section)$(se_multi_area_section)$(se_placement_section)$(n1_table_section)$(qsts_section)$(se_tap_section)$(se_sigma_section)$(se_topology_section)$(save_section)"; show_back = true, refresh_url)
 end
 
 # N-1 / scenario result table on the run result page: the browser must show WHICH case was
