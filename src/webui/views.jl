@@ -5779,6 +5779,9 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
     "<p class=\"field-help\">Turns an ideal set into a realistic one without recomputing anything: the values are perturbed, the sigmas stay. The result lands next to the case as <code>&lt;case&gt;.noisy.measurements.csv</code> and is preselected afterwards.</p>",
   ) : ""
   run_form = isempty(selected_case) ? "<p>Select a case to run a state estimation.</p>" : (isempty(measurements) && case_measurement_rows == 0) ? string(
+    # folded: without a set the section would otherwise show the notice and
+    # the whole sigma table on an already long page
+    "<details class=\"collapsible-options\"><summary>No measurement set for this case</summary>",
     "<p>No measurement set in the case directory belongs to $(esc(selected_case)). Generate one with the measurement generator above, or upload a set whose <code># case:</code> line names this case (Import on the PowerFlow page).</p>",
     # the sigma table already matters before the first set: the generator
     # writes its sigmas, so it can be set and saved here on its own; the
@@ -5791,6 +5794,7 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
     _webui_sigma_level_fieldset(sigma_levels),
     "<button type=\"submit\" class=\"secondary-button\" title=\"Save the sigma table into this case's configuration file; the generator and the next run use it.\">Save settings for this case</button>",
     "</form>",
+    "</details>",
   ) : string(
     carries_note,
     noise_form,
