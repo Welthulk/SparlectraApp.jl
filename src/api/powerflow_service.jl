@@ -264,6 +264,9 @@ included, and switches it on again when it ends, also after an error
 pause collects once when the process grows past its limit.
 """
 function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothing,AbstractString} = nothing, case_resolver = _resolve_powerflow_casefile)::Dict{String,Any}
+  # the warm-up of a Web UI process compiles the run paths; a run started
+  # meanwhile waits for it instead of compiling the same code alongside
+  _await_run_warmup(_service_request_value(request, "phase_callback", phase -> nothing))
   return with_gc_paused(() -> _start_powerflow_run(request; case_directory = case_directory, case_resolver = case_resolver))
 end
 

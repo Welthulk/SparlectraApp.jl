@@ -162,7 +162,7 @@ function run_webui_extended_tests()
   @testset "Local PowerFlow Web UI" begin (function ()
     @test isdefined(SparlectraApp, :start_sparlectra_webui)
     @test isdefined(SparlectraApp, :default_webui_output_root)
-    @test_throws ArgumentError start_sparlectra_webui(host = "0.0.0.0")
+    @test_throws ArgumentError start_sparlectra_webui(warmup = false, host = "0.0.0.0")
     let
       busy_listener = listen(ip"127.0.0.1", UInt16(0))
       busy_port = Int(getsockname(busy_listener)[2])
@@ -171,7 +171,7 @@ function run_webui_extended_tests()
         err = nothing
         try
           redirect_stderr(devnull) do
-            start_sparlectra_webui(port = busy_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = eaddrinuse_io)
+            start_sparlectra_webui(warmup = false, port = busy_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = eaddrinuse_io)
           end
         catch caught
           err = caught
@@ -193,10 +193,10 @@ function run_webui_extended_tests()
       running_port = Int(getsockname(port_probe)[2])
       close(port_probe)
       running_io = IOBuffer()
-      running = start_sparlectra_webui(port = running_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = running_io)
+      running = start_sparlectra_webui(warmup = false, port = running_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = running_io)
       try
         opened_url = Ref("")
-        second = start_sparlectra_webui(
+        second = start_sparlectra_webui(warmup = false,
           port = running_port,
           output_root = joinpath(mktempdir(), "runs"),
           open_browser = true,
@@ -1335,6 +1335,32 @@ form:
         log_text = read(SparlectraApp.webui_operation_log_path(output_root), String)
         @test occursin("case_import_completed", log_text)
         @test !occursin("powerflow_run_started", log_text)
+      end
+    end)() end
+
+    # the warm-up of a Web UI start: a run started while it works waits for
+    # it (phase warming_up), and nothing of it stays in the run registry
+    @testset "warm-up run before the first run" begin (function ()
+      mktempdir() do tmpdir
+        events = Tuple{String,Dict{Symbol,Any}}[]
+        n_runs = length(SparlectraApp._POWERFLOW_SERVICE_RUNS)
+        task = SparlectraApp._start_run_warmup!(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; log = (event; fields...) -> push!(events, (event, Dict{Symbol,Any}(fields))))
+        phases = String[]
+        run = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs"), "phase_callback" => p -> push!(phases, String(p))))
+        end
+        @test istaskdone(task)
+        @test first(phases) == "warming_up"
+        @test run["status"] == "succeeded"
+        @test only(events)[1] == "run_warmup_completed"
+        # only the run of the test is registered
+        @test length(SparlectraApp._POWERFLOW_SERVICE_RUNS) == n_runs + 1
+        # a later run does not wait any more
+        empty!(phases)
+        redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs"), "phase_callback" => p -> push!(phases, String(p))))
+        end
+        @test !("warming_up" in phases)
       end
     end)() end
 
@@ -2529,7 +2555,7 @@ form:
       close(probe)
       lifecycle_io = IOBuffer()
       server = redirect_stderr(devnull) do
-        start_sparlectra_webui(port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = lifecycle_io)
+        start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = lifecycle_io)
       end
       startup_output = String(take!(lifecycle_io))
       _assert_no_webui_internal_lifecycle_markers(startup_output)
@@ -2619,7 +2645,7 @@ form:
         config_path = joinpath(config_root, "configuration.yaml")
         write(config_path, config_text)
         config_io = IOBuffer()
-        config_server = start_sparlectra_webui(
+        config_server = start_sparlectra_webui(warmup = false,
           port = config_port,
           output_root = joinpath(config_root, "runs"),
           config_file = config_path,
@@ -2651,7 +2677,7 @@ form:
       end
 
       close_io = IOBuffer()
-      restarted = start_sparlectra_webui(port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = close_io)
+      restarted = start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = close_io)
       take!(close_io)
       close(restarted)
       @test timedwait(() -> istaskdone(restarted.task), 2.0) == :ok
@@ -2659,7 +2685,7 @@ form:
       @test occursin("Sparlectra Web UI stopped by server close.", close_output)
 
       interrupt_io = IOBuffer()
-      interrupted = start_sparlectra_webui(port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = interrupt_io)
+      interrupted = start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = interrupt_io)
       take!(interrupt_io)
       @test SparlectraApp._wait_sparlectra_webui(interrupted; wait_for_task = _ -> throw(InterruptException()))
       @test timedwait(() -> istaskdone(interrupted.task), 2.0) == :ok
@@ -2672,7 +2698,7 @@ form:
       browser_port = Int(getsockname(browser_probe)[2])
       close(browser_probe)
       browser_io = IOBuffer()
-      browser_server = start_sparlectra_webui(
+      browser_server = start_sparlectra_webui(warmup = false,
         port = browser_port,
         output_root = output_root,
         shutdown_on_browser_close = true,
@@ -2701,7 +2727,7 @@ form:
       manual_port = Int(getsockname(manual_probe)[2])
       close(manual_probe)
       manual_io = IOBuffer()
-      manual_server = start_sparlectra_webui(
+      manual_server = start_sparlectra_webui(warmup = false,
         port = manual_port,
         output_root = output_root,
         open_browser = true,
@@ -2724,7 +2750,7 @@ form:
       heartbeat_port = Int(getsockname(heartbeat_probe)[2])
       close(heartbeat_probe)
       heartbeat_io = IOBuffer()
-      heartbeat_server = start_sparlectra_webui(
+      heartbeat_server = start_sparlectra_webui(warmup = false,
         port = heartbeat_port,
         output_root = output_root,
         auto_shutdown_on_browser_close = true,
@@ -2756,7 +2782,7 @@ form:
       # browser-close shutdown off, whatever the caller asks for
       ssh_port = free_port()
       ssh_io = IOBuffer()
-      ssh_server = start_sparlectra_webui(port = ssh_port, output_root = remote_root, remote = true, open_browser = true, auto_shutdown_on_browser_close = true, _lifecycle_io = ssh_io, _browser_opener = opener)
+      ssh_server = start_sparlectra_webui(warmup = false, port = ssh_port, output_root = remote_root, remote = true, open_browser = true, auto_shutdown_on_browser_close = true, _lifecycle_io = ssh_io, _browser_opener = opener)
       try
         @test isempty(opened)
         @test ssh_server.runtime.shutdown_on_browser_close == false
@@ -2777,7 +2803,7 @@ form:
       end
       # a local start reports itself as local, with the same tunnel line
       local_port = free_port()
-      local_server = start_sparlectra_webui(port = local_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
+      local_server = start_sparlectra_webui(warmup = false, port = local_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
       try
         @test webui_connection_info(local_server).mode == :local
         @test webui_connection_info(local_server).port == local_port
@@ -2791,7 +2817,7 @@ form:
       direct_config = joinpath(dirname(remote_root), "remote_direct.yaml")
       write(direct_config, "config_version: 1\nwebui:\n  remote_mode: direct\n  remote_bind_address: 127.0.0.1\n  remote_port: $(direct_port)\n  remote_access_token: \"$(token)\"\n")
       direct_io = IOBuffer()
-      direct_server = @test_logs (:warn, r"not encrypted") match_mode = :any start_sparlectra_webui(output_root = remote_root, config_file = direct_config, remote = true, open_browser = true, _lifecycle_io = direct_io, _browser_opener = opener)
+      direct_server = @test_logs (:warn, r"not encrypted") match_mode = :any start_sparlectra_webui(warmup = false, output_root = remote_root, config_file = direct_config, remote = true, open_browser = true, _lifecycle_io = direct_io, _browser_opener = opener)
       try
         @test isempty(opened)
         info = webui_connection_info(direct_server)
@@ -2823,7 +2849,7 @@ form:
         # two servers in one process, requests interleaved: every page names
         # the server that answered it (Info menu and footer), never the other
         second_port = free_port()
-        second_server = start_sparlectra_webui(port = second_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
+        second_server = start_sparlectra_webui(warmup = false, port = second_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
         try
           function fetch_page(port, cookie)
             s = connect(ip"127.0.0.1", UInt16(port))
