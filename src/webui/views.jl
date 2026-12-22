@@ -196,24 +196,39 @@ end
 
 # A folded block carrying `data-remember` keeps the state its reader left it
 # in: the browser stores open or closed under the attribute's key and the
-# next page with that key starts the same way (the result page reloads while
-# a run is active, and a block the reader opened must not close each time).
+# next page with that key starts the same way (the result page of an active
+# run swaps its content in place every few seconds, and a block the reader
+# opened must not close each time).
 # Without a stored state the block starts as the server rendered it.
 const _WEBUI_REMEMBER_DETAILS_SCRIPT = """<script>
 (function () {
-  document.querySelectorAll('details[data-remember]').forEach(function (d) {
-    var key = 'sparlectra.details.' + d.getAttribute('data-remember');
+  var keyOf = function (d) { return 'sparlectra.details.' + d.getAttribute('data-remember'); };
+  // called on page load and after every in-place swap of <main>: the page
+  // of an active run replaces its content without loading again, and the
+  // new block arrives as the server rendered it
+  window.sparlectraRestoreDetails = function () {
+    document.querySelectorAll('details[data-remember]').forEach(function (d) {
+      try {
+        var stored = window.localStorage.getItem(keyOf(d));
+        if (stored === 'open') d.open = true;
+        if (stored === 'closed') d.open = false;
+      } catch (e) {
+        // storage switched off in the browser: the block works, it only forgets
+      }
+    });
+  };
+  // toggle does not bubble, so the listener sits on the document in the
+  // capture phase and also serves blocks swapped in later
+  document.addEventListener('toggle', function (event) {
+    var d = event.target;
+    if (!d || !d.hasAttribute || !d.hasAttribute('data-remember')) return;
     try {
-      var stored = window.localStorage.getItem(key);
-      if (stored === 'open') d.open = true;
-      if (stored === 'closed') d.open = false;
-      d.addEventListener('toggle', function () {
-        window.localStorage.setItem(key, d.open ? 'open' : 'closed');
-      });
+      window.localStorage.setItem(keyOf(d), d.open ? 'open' : 'closed');
     } catch (e) {
-      // storage switched off in the browser: the block works, it only forgets
+      // storage switched off in the browser
     }
-  });
+  }, true);
+  window.sparlectraRestoreDetails();
 })();
 </script>"""
 
@@ -513,6 +528,8 @@ $(latency_banner)<main class="$(main_class)"$(refresh_attrs)>$(back_button)<h1>$
           // Still an interim page (warming up / run active): swap in place to
           // keep polling without stacking history entries.
           target.replaceWith(document.importNode(newMain, true));
+          // the swapped-in blocks take the state their reader left them in
+          if (window.sparlectraRestoreDetails) window.sparlectraRestoreDetails();
           scheduleAutoRefresh();
         } else {
           // Terminal page reached. Do a REAL reload: scripts inside a
