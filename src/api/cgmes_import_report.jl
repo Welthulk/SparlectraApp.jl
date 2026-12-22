@@ -128,10 +128,18 @@ function _write_cgmes_import_report(path::AbstractString, case_path::AbstractStr
     # inputs a delivery provides, not just the counts
     _md_cgmes_sc_coverage(io, cgmes_result.shortcircuit)
     # one list item per message: the viewer wraps list text, a fenced block
-    # would scroll sideways on the long notices
-    println(io, "## Importer messages (", length(cgmes_result.messages), ")\n")
-    foreach(m -> println(io, "- ", _md_text(m)), cgmes_result.messages)
-    isempty(cgmes_result.messages) || println(io)
+    # would scroll sideways on the long notices. A large delivery repeats one
+    # notice per switch or component thousands of times: the list shows one
+    # line per kind, the full list follows folded.
+    condensed = condenseImportMessages(cgmes_result.messages)
+    println(io, "## Importer messages (", length(cgmes_result.messages), ", ", length(condensed), " line(s) by kind)\n")
+    foreach(m -> println(io, "- ", _md_text(m)), condensed)
+    isempty(condensed) || println(io)
+    if length(condensed) < length(cgmes_result.messages)
+      println(io, "<details><summary>All ", length(cgmes_result.messages), " importer messages</summary>\n")
+      foreach(m -> println(io, "- ", _md_text(m)), cgmes_result.messages)
+      println(io, "\n</details>\n")
+    end
     if !isempty(cgmes_result.skipped_equipment)
       println(io, "## Skipped equipment\n")
       println(io, length(cgmes_result.skipped_equipment), " mRID(s)\n")
