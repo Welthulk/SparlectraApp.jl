@@ -271,8 +271,8 @@ function _self_check_forced_overrides()::Dict{String,Any}
       "rescue" => false,
       "dc" => Dict{String,Any}("fallback" => false),
     ),
-    # CGMES runs additionally honor cgmes_import.start_values (default flat,
-    # which would re-flatten the start): the self-check's whole point is to
+    # CGMES runs additionally honor cgmes_import.start_values (flat or dc
+    # would replace the start): the self-check's whole point is to
     # evaluate at the imported state, so force sv. Inert for MATPOWER/DTF.
     "cgmes_import" => Dict{String,Any}("start_values" => "sv"),
   )

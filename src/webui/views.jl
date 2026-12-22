@@ -1564,7 +1564,7 @@ end
 # the two CGMES selects) curated option labels; the strings are the ones
 # the former hand-written fieldsets carried
 const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
-  "cgmes_start_values" => (label = "CGMES start values", title = "auto uses the delivery's own SvVoltage state when it carries one and falls back to the flat start otherwise; sv and flat force one of the two.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = Dict("auto" => "Automatic (SV state when available, default)", "sv" => "Imported SV state", "flat" => "Flat start")),
+  "cgmes_start_values" => (label = "CGMES start values", title = "auto uses the delivery's own SvVoltage state when it carries one and the DC start otherwise; sv, dc and flat force one of them.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = Dict("auto" => "Automatic (SV state when available, else DC start, default)", "sv" => "Imported SV state", "dc" => "DC start", "flat" => "Flat start")),
   "cgmes_require_boundary" => (label = "Require boundary set", title = "Fail the CGMES import when topology references stay unresolved (boundary set missing). Uncheck to import an incomplete delivery anyway.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
   "cgmes_infer_base_voltages" => (label = "Infer missing base voltages", title = "Reconstruct missing nominal voltages from SV voltages and transformer ratings when the delivery has no BaseVoltage catalog. Pair with an unchecked boundary set.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
   "cgmes_equivalent_injection_as_source" => (label = "Equivalent injections as source", title = "Import an EquivalentInjection on the SV angle reference node or on a boundary node as a voltage-regulating source at the SV voltage of its node, with the short-circuit power from its r/x; the one on the SV angle reference is the slack. Off, the injection stays as mapped.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
@@ -1902,7 +1902,7 @@ $(ctx.case_format_notice)<details$(dtf_details_attrs)>
 $(_webui_adapter_options_html(:cgmes, profile_values; option_format = fmt))
 $(_webui_adapter_options_html(:powsybl, profile_values; option_format = fmt))
 $(show_powsybl ? "<p class=\"field-help\" data-powsybl-import-field>PowSyBl only: a <code>.xiidm</code> file is read as it is. <a href=\"/help/reference#webui_powsybl\" target=\"_blank\" rel=\"noopener noreferrer\">Help on PowSyBl IIDM files</a>.</p>" : "")
-$(show_cgmes ? "<p class=\"field-help\" data-cgmes-start-values-field>CGMES only: <em>Flat start</em> lets the solver earn the solution itself; <em>Imported SV state</em> starts Newton-Raphson from the delivery's own SvVoltage solution (competing start-value machines are forced off). The SV comparison check (<code>sv_compare.csv</code>) runs either way.</p>" : "")
+$(show_cgmes ? "<p class=\"field-help\" data-cgmes-start-values-field>CGMES only: <em>Flat start</em> lets the solver earn the solution itself; <em>DC start</em> adds the angles of a DC power flow, phase shifters included; <em>Imported SV state</em> starts Newton-Raphson from the delivery's own SvVoltage solution (competing start-value machines are forced off). The SV comparison check (<code>sv_compare.csv</code>) runs either way.</p>" : "")
 $(input_format_note)
 </fieldset>
 </details>
