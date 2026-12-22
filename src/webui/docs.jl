@@ -196,6 +196,7 @@ const WEBUI_HELP_TOPICS = Dict(
   # the link in the info box of the Line diagram buttons without a renderer
   "webui.line_diagram" => (label = "Line diagram", hint = "Opens the single-line diagram of the case, drawn by SparlectraDiagram, with the results of the last run on click.", doc = "line_diagram_drawing/#line_diagram_drawing"),
   "webui.export_cgmes" => (label = "CGMES export artifact", hint = "Write the case as one re-importable CGMES delivery (EQ, TP, SSH, SV in a ZIP) into the run's artifacts, for every case format and also on non-converged runs.", doc = "cgmes_export/#cgmes-export-webui"),
+  "webui.cgmes_state_profiles" => (label = "CGMES state profiles", hint = "After a converged power flow or state estimation of a CGMES case, write the solved state as SSH and SV profiles (ZIP) that refer to the delivered EQ and TP.", doc = "cgmes_export/#cgmes_state_profiles_webui"),
 )
 
 const WEBUI_FORM_HELP_TOPICS = Dict(
@@ -384,6 +385,7 @@ const WEBUI_FORM_HELP_TOPICS = Dict(
   "detailed_result_csv" => "webui.detailed_result_csv",
   "detailed_result_csv_format" => "webui.detailed_result_csv_format",
   "export_cgmes" => "webui.export_cgmes",
+  "cgmes_state_profiles" => "webui.cgmes_state_profiles",
   # the button of the Info panel, not a form field
   "update_check" => "webui.update_check",
   # the info box of the Line diagram buttons without a renderer, not a form field

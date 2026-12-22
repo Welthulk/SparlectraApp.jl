@@ -2445,6 +2445,7 @@ function powerflow_webui_request(form::AbstractDict; default_output_root::Abstra
     "screening_margin_pct" => (v = strip(String(something(_webui_form_value(form, "screening_margin_pct", ""), ""))); isempty(v) ? nothing : _webui_parse_form_value(v, Float64, "screening_margin_pct")),
     "detailed_result_csv" => request_options["detailed_result_csv"],
     "export_cgmes" => request_options["export_cgmes"],
+    "cgmes_state_profiles" => request_options["cgmes_state_profiles"],
     # state estimation (SE phase 5): its own run kind plus the SE-started
     # chain reference; all read as plain request keys like contingency_kind
     "se_mode" => _webui_parse_form_value(_webui_form_value(form, "se_mode", "false"), Bool, "se_mode"),

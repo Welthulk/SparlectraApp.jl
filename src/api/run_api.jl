@@ -494,6 +494,7 @@ function _run_sparlectra_api(;
   detailed_result_csv_format = nothing,
   detailed_result_csv_semicolon::Bool = false,
   export_cgmes::Bool = false,
+  cgmes_state_profiles::Bool = false,
   phase_timings::AbstractDict = Dict{Symbol,Float64}(),
   run_id::String,
   cancellation_token = nothing,
@@ -508,7 +509,7 @@ function _run_sparlectra_api(;
   return with_gc_paused() do
     _run_sparlectra_api_body(String(casefile), String(config_file), String(output_dir), run_dtf_outages, compare_for002_outages,
       write_outage_artifacts, write_outage_matpower_exports, matpower_export_requested, String(config_override_source), run_diagnostics,
-      detailed_result_csv, detailed_result_csv_semicolon, export_cgmes, run_id, options)
+      detailed_result_csv, detailed_result_csv_semicolon, export_cgmes, cgmes_state_profiles, run_id, options)
   end
 end
 
@@ -538,6 +539,7 @@ function _run_sparlectra_api_body(
   detailed_result_csv::Bool,
   detailed_result_csv_semicolon::Bool,
   export_cgmes::Bool,
+  cgmes_state_profiles::Bool,
   run_id::String,
   options::_ApiRunOptions,
 )::SparlectraApiResult
@@ -674,6 +676,9 @@ function _run_sparlectra_api_body(
   # without it).
   cgmes_export_sc_line_data = nothing
   cgmes_export_sc_source = nothing
+  # the CGMES import whose delivered models the optional state profiles
+  # refer to; only the CGMES branch sets it
+  state_profiles_import = nothing
   # the configuration handed to the import and the one the import returned
   # for the solve: they differ in the start keys a flat start or
   # cgmes_import.start_values switch for this run, and effective_config.yaml
@@ -728,6 +733,7 @@ function _run_sparlectra_api_body(
     # the import entry point resolved the delivery paths, imported the case
     # and took the start-values decision; the branch keeps its artifacts
     cgmes_result = imported_cgmes.provenance["cgmes_result"]
+    state_profiles_import = cgmes_result
     paths = imported_cgmes.provenance["cgmes_paths"]
     boundary_autodetected = imported_cgmes.provenance["cgmes_boundary_autodetected"]::Bool
     sv_bus_count = imported_cgmes.provenance["cgmes_sv_bus_count"]::Int
@@ -1166,6 +1172,19 @@ function _run_sparlectra_api_body(
           println(io, "CGMES export failed: ", cgmes_export_error)
         end
       end
+    end
+  end
+  # Optional CGMES state profiles (SSH, SV) of the solved state, relative to
+  # the delivered models of a CGMES case: only a converged run has a state
+  # worth writing. Recorded like the export, never a run failure.
+  if cgmes_state_profiles
+    if state_profiles_import === nothing
+      merge!(cgmes_export_metadata, _cgmes_state_profiles_skipped(logfile, "not_a_cgmes_case", "the case is not a CGMES delivery"))
+    elseif !(raw_result.final_converged && raw_result.solution_available)
+      merge!(cgmes_export_metadata, _cgmes_state_profiles_skipped(logfile, "not_converged", "the power flow did not converge"))
+    else
+      emit_phase("writing_cgmes_state_profiles")
+      merge!(cgmes_export_metadata, _write_cgmes_state_profiles_artifact(state_profiles_import, raw_result.net, output_path, logfile; config, name = _cgmes_state_profile_stem(case_path), source = "power flow"))
     end
   end
   # Optional MATPOWER export artifact for every format that has no export

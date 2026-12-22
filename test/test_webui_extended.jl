@@ -1338,6 +1338,95 @@ form:
       end
     end)() end
 
+    # CGMES state profiles (SSH, SV) of a solved run: written by the run
+    # (option cgmes_state_profiles) or afterwards from the history (the run
+    # repeated with its recorded settings), for a power flow and a state
+    # estimation of a CGMES case
+    @testset "CGMES state profiles from a run and from the history" begin (function ()
+      mktempdir() do tmpdir
+        case_directory = joinpath(tmpdir, "cases")
+        output_root = joinpath(tmpdir, "runs")
+        mkpath(case_directory)
+        cfg = Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH
+        delivery = cgmes_fixture_dir("sp_case14")
+        pack(path, files) = open(path, "w") do io
+          ZipArchives.ZipWriter(io) do w
+            for (name, bytes) in files
+              ZipArchives.zip_newfile(w, name)
+              write(w, bytes)
+            end
+          end
+        end
+        pack(joinpath(case_directory, "sp_case14.zip"), [f => read(joinpath(delivery, f)) for f in readdir(delivery)])
+        runtime = SparlectraApp._SparlectraWebUIRuntime(nothing, case_directory, cfg, SparlectraApp.webui_operation_log_path(output_root), nothing, SparlectraApp.start_powerflow_run, false, false, time(), 0, nothing, IOBuffer(), ReentrantLock(), SparlectraApp._WebUIConnection())
+        function job(form)
+          r = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/run", merge(Dict{String,Any}("casefile" => "sp_case14.zip", "config_file" => cfg), form); output_root, runtime)
+          rid = String(match(r"/powerflow/result/([^?/]+)", Dict(r.headers)["Location"]).captures[1])
+          wait(SparlectraApp._POWERFLOW_WEBUI_JOBS[rid]["task"])
+          return rid, SparlectraApp.get_powerflow_result(rid)
+        end
+        page(rid) = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(rid)"; output_root, runtime).body)
+        history(rid) = SparlectraApp._webui_urldecode(Dict(SparlectraApp.route_sparlectra_webui("POST", "/powerflow/result/$(rid)/cgmes-state-profiles", Dict{String,Any}(); output_root, runtime).headers)["Location"])
+        zipname = SparlectraApp.CGMES_STATE_PROFILES_NAME
+
+        # the option on a power flow: SSH and SV (the delivery has its TP)
+        rid, res = job(Dict{String,Any}("cgmes_state_profiles" => "true"))
+        @test res["metadata"]["cgmes_state_profiles_status"] == "completed"
+        profiles = ZipArchives.ZipReader(read(joinpath(res["output_dir"], zipname)))
+        @test sort(ZipArchives.zip_names(profiles)) == ["sp_case14_SSH.xml", "sp_case14_SV.xml"]
+        @test occursin("/powerflow/artifact/$(rid)/$(zipname)", page(rid))
+        # the delivered EQ and TP with the written SSH and SV form a case
+        # whose power flow lands on the written SV
+        pack(joinpath(case_directory, "sp_case14_state.zip"), vcat([f => read(joinpath(delivery, f)) for f in ("sp_case14_EQ.xml", "sp_case14_TP.xml")],
+                                                                    [n => ZipArchives.zip_readentry(profiles, n) for n in ZipArchives.zip_names(profiles)]))
+        back = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "sp_case14_state.zip", "config_file" => cfg, "output_root" => joinpath(tmpdir, "runs_back")); case_directory)
+        end
+        @test back["status"] == "succeeded"
+        @test back["metadata"]["cgmes_sv_compare_n"] == 14
+        @test back["metadata"]["cgmes_sv_compare_max_dvm"] < 1e-6
+        @test back["metadata"]["cgmes_sv_compare_max_dva"] < 1e-4
+
+        # a case of another format names the reason instead
+        scf = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), "config_file" => cfg, "output_root" => joinpath(tmpdir, "runs_scf"), "cgmes_state_profiles" => true))
+        end
+        @test scf["metadata"]["cgmes_state_profiles_status"] == "skipped"
+        @test scf["metadata"]["cgmes_state_profiles_skip_reason"] == "not_a_cgmes_case"
+        @test !occursin("/cgmes-state-profiles", page(scf["run_id"]))
+
+        # from the history: the button repeats the run into the run's folder;
+        # the repeat is no run of its own
+        rid2, res2 = job(Dict{String,Any}())
+        @test !isfile(joinpath(res2["output_dir"], zipname))
+        @test occursin("/powerflow/result/$(rid2)/cgmes-state-profiles", page(rid2))
+        n_runs = length(SparlectraApp.list_powerflow_runs(output_root))
+        @test occursin("CGMES state profiles written (SSH, SV)", history(rid2))
+        @test length(SparlectraApp.list_powerflow_runs(output_root)) == n_runs
+        @test sort(ZipArchives.zip_names(ZipArchives.ZipReader(read(joinpath(res2["output_dir"], zipname))))) == ["sp_case14_SSH.xml", "sp_case14_SV.xml"]
+        @test occursin(Regex("written afterwards from the history, by repeating the power flow .* iterations $(res2["iterations"]) \\(run $(res2["iterations"])\\)"), read(joinpath(res2["output_dir"], "run.log"), String))
+        @test !(SparlectraApp.resolve_powerflow_artifact(rid2, zipname) isa Dict)
+        @test !occursin("/powerflow/result/$(rid2)/cgmes-state-profiles", page(rid2))
+        # a run that cannot get them is refused with the reason
+        @test occursin("need a successful power flow or state estimation of a CGMES case", history(scf["run_id"]))
+
+        # a state estimation: with the option, and from the history, where
+        # the repeat on the run's measurement set gives the run's estimate
+        gen = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "sp_case14.zip", "config_file" => cfg, "noise" => "true"); output_root, runtime)
+        set = SparlectraApp._webui_urldecode(String(match(r"measurement_file=([^&#]+)", Dict(gen.headers)["Location"]).captures[1]))
+        rid3, res3 = job(Dict{String,Any}("se_mode" => "true", "measurement_file" => set, "cgmes_state_profiles" => "true"))
+        @test res3["metadata"]["cgmes_state_profiles_status"] == "completed"
+        @test isfile(joinpath(res3["output_dir"], zipname))
+        rid4, res4 = job(Dict{String,Any}("se_mode" => "true", "measurement_file" => set))
+        @test occursin("from the repeated state estimation", history(rid4))
+        line = only(filter(l -> occursin("written afterwards from the history", l), readlines(joinpath(res4["output_dir"], "run.log"))))
+        m = match(r"largest difference to the run (\S+) pu and (\S+) deg over (\d+) buses", line)
+        @test parse(Float64, m.captures[1]) < 1e-9 && parse(Float64, m.captures[2]) < 1e-7
+        @test parse(Int, m.captures[3]) == 14
+        @test isfile(joinpath(res4["output_dir"], zipname))
+      end
+    end)() end
+
     # Enter in the manual "type case file path" field must resolve/copy the
     # case into the case directory without starting a PowerFlow run, so it
     # then appears in the "choose existing case" selector.

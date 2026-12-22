@@ -2021,6 +2021,7 @@ function _webui_settings_sections_html(; profile_values, config_default, profile
 <p class=\"field-help\">Delimiter and decimal separator of every CSV file the run writes (result tables, short circuit, state estimation, AC islands, contingencies); <code>excel_de</code> for a German Excel, <code>excel_us</code> for an English one, <code>technical</code> for comma and dot.</p>
 <label class=\"check span-2 detailed-csv-options\"><input name=\"detailed_result_csv\" type=\"hidden\" value=\"false\"><input name=\"detailed_result_csv\" type=\"checkbox\" value=\"true\"$(_webui_checked(profile_values, "detailed_result_csv", _webui_option_default("detailed_result_csv")))>$(_webui_field_label("detailed_result_csv", "Write bus/branch CSV files (bus_voltages_complex, branch_flows, bus_powers)"))</label>
 <label class=\"check span-2\"><input name=\"export_cgmes\" type=\"hidden\" value=\"false\"><input name=\"export_cgmes\" type=\"checkbox\" value=\"true\"$(_webui_checked(profile_values, "export_cgmes", _webui_option_default("export_cgmes")))>$(_webui_field_label("export_cgmes", "Export case as CGMES delivery (EQ+TP+SSH+SV, ZIP)"))</label>
+<label class=\"check span-2\"><input name=\"cgmes_state_profiles\" type=\"hidden\" value=\"false\"><input name=\"cgmes_state_profiles\" type=\"checkbox\" value=\"true\"$(_webui_checked(profile_values, "cgmes_state_profiles", _webui_option_default("cgmes_state_profiles")))>$(_webui_field_label("cgmes_state_profiles", "Write CGMES state profiles after the run (SSH+SV, ZIP, CGMES cases)"))</label>
 <details class=\"span-2 expert-section\">
 <summary>Advanced options</summary>
 $(config_maintenance)
@@ -3227,6 +3228,63 @@ function _webui_cgmes_export_summary(result::AbstractDict)::Union{Nothing,String
   end
 end
 
+# A run that can get CGMES state profiles from the history: a successful
+# plain power flow or state estimation of a CGMES case.
+function _webui_cgmes_state_profiles_eligible(result::AbstractDict)::Bool
+  get(result, "success", false) == true || return false
+  metadata = get(result, "metadata", Dict{String,Any}())
+  metadata isa AbstractDict || return false
+  string(get(metadata, "input_format_detected", "")) == "cgmes" || return false
+  return string(something(get(metadata, "run_mode", ""), "")) in ("", "se")
+end
+
+# The form fields that repeat `result` with its recorded settings, for the
+# state profiles from the history: the SE repeat fields plus the
+# on_unobservable of the run (the SE repeat buttons set that one), or for a
+# power flow the case, the configuration and the recorded settings.
+function _webui_run_repeat_fields(result::AbstractDict)::Vector{Pair{String,String}}
+  metadata = get(result, "metadata", Dict{String,Any}())
+  metadata isa AbstractDict || (metadata = Dict{String,Any}())
+  settings = get(metadata, "webui_request_settings", nothing)
+  if string(something(get(metadata, "run_mode", ""), "")) == "se"
+    fields = _webui_se_rerun_fields(result)
+    key = "state_estimation.observability.on_unobservable"
+    settings isa AbstractDict && get(settings, key, nothing) !== nothing && push!(fields, "se_on_unobservable" => string(settings[key]))
+    return fields
+  end
+  fields = Pair{String,String}["casefile" => basename(String(something(get(result, "casefile", nothing), ""))),
+                               "config_file" => String(something(get(result, "config_file", nothing), ""))]
+  settings isa AbstractDict && _webui_settings_as_fields!(fields, settings)
+  return fields
+end
+
+# CGMES state profiles (SSH, SV) of the solved state: the file when the run
+# or a later request from the history wrote it, the reason when the run
+# skipped or failed it, else the button that writes them for an eligible
+# run. Returns nothing for every other run.
+function _webui_cgmes_state_profiles_summary(result::AbstractDict)::Union{Nothing,String}
+  metadata = get(result, "metadata", Dict{String,Any}())
+  metadata isa AbstractDict || (metadata = Dict{String,Any}())
+  run_id = String(something(get(result, "run_id", nothing), ""))
+  od = String(something(get(result, "output_dir", nothing), ""))
+  if !isempty(od) && isfile(joinpath(od, CGMES_STATE_PROFILES_NAME))
+    profiles = string(get(metadata, "cgmes_state_profiles_profiles", ""))
+    notices = string(get(metadata, "cgmes_state_profiles_notices", ""))
+    badge = isempty(notices) ? "" : " <span class=\"status-badge status-warning\">$(_webui_escape(notices))</span>"
+    return "<a href=\"/powerflow/artifact/$(_webui_urlencode(run_id))/$(CGMES_STATE_PROFILES_NAME)\">$(CGMES_STATE_PROFILES_NAME)</a>" *
+           (isempty(profiles) ? "" : " <code>$(_webui_escape(profiles))</code>") * badge
+  end
+  status = string(something(get(metadata, "cgmes_state_profiles_status", ""), ""))
+  status == "skipped" && return "<span class=\"status-badge status-warning\">skipped: $(_webui_escape(string(get(metadata, "cgmes_state_profiles_skip_reason", ""))))</span>"
+  # a failed write can be repeated with the button below
+  failed = status == "failed" ? "<span class=\"status-badge status-error\">failed: $(_webui_escape(string(get(metadata, "cgmes_state_profiles_error", ""))))</span> " : ""
+  (_webui_cgmes_state_profiles_eligible(result) && !isempty(run_id)) || return isempty(failed) ? nothing : failed
+  kind = string(something(get(metadata, "run_mode", ""), "")) == "se" ? "state estimation" : "power flow"
+  return failed * "<form method=\"post\" action=\"/powerflow/result/$(_webui_urlencode(run_id))/cgmes-state-profiles\" class=\"inline-form\" data-busy=\"Repeating the $(kind) for the CGMES state profiles…\">" *
+         "<button type=\"submit\" class=\"secondary-button\">Write CGMES state profiles (SSH+SV)</button> " *
+         "<span class=\"field-help\">repeats the $(kind) with the settings of this run and stores the ZIP in its folder</span></form>"
+end
+
 # CGMES runs: compact SV-comparison summary from the run metadata (written by
 # the mandatory compareWithSV check). Returns nothing for non-CGMES runs,
 # the metadata keys only exist on the CGMES path.
@@ -3371,6 +3429,8 @@ function render_powerflow_result(result::AbstractDict)::String
     qsts_summary === nothing || push!(base, ("QSTS", qsts_summary))
     cgmes_export_summary = _webui_cgmes_export_summary(result)
     cgmes_export_summary === nothing || push!(base, ("CGMES export", cgmes_export_summary))
+    state_profiles_summary = _webui_cgmes_state_profiles_summary(result)
+    state_profiles_summary === nothing || push!(base, ("CGMES state profiles", state_profiles_summary))
     auto_summary = _webui_auto_mode_summary(result)
     auto_summary === nothing || push!(base, ("Auto mode", auto_summary))
     rescue_summary = _webui_rescue_summary(result)
@@ -5257,6 +5317,15 @@ function _webui_se_rerun_fields(result::AbstractDict)::Vector{Pair{String,String
   end
   settings = get(metadata, "webui_request_settings", nothing)
   settings isa AbstractDict || return fields
+  return _webui_settings_as_fields!(fields, settings)
+end
+
+## The recorded settings of a run (`webui_request_settings`) as form fields,
+## appended to `fields`: configuration overrides by their form field, the
+## request-only fields as they are, the sigma table as its se_sigma_lvl_*
+## rows. Left out: on_unobservable (the SE repeat buttons set it) and the
+## case and configuration file (the caller posts them).
+function _webui_settings_as_fields!(fields::Vector{Pair{String,String}}, settings::AbstractDict)::Vector{Pair{String,String}}
   text(v) = v isa Bool ? (v ? "true" : "false") : string(v)
   for key in sort!([String(k) for k in keys(settings)])
     v = settings[key]

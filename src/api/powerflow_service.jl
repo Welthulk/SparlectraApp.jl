@@ -421,6 +421,8 @@ function _start_powerflow_run(request::AbstractDict; case_directory::Union{Nothi
   detailed_result_csv isa Bool || return _service_failure("invalid_request", "detailed_result_csv must be boolean.")
   export_cgmes = _service_request_value(request, "export_cgmes", false)
   export_cgmes isa Bool || return _service_failure("invalid_request", "export_cgmes must be boolean.")
+  cgmes_state_profiles = _service_request_value(request, "cgmes_state_profiles", false)
+  cgmes_state_profiles isa Bool || return _service_failure("invalid_request", "cgmes_state_profiles must be boolean.")
   detailed_result_csv_semicolon = _service_request_value(request, "detailed_result_csv_semicolon", false)
   detailed_result_csv_semicolon isa Bool || return _service_failure("invalid_request", "detailed_result_csv_semicolon must be boolean.")
   detailed_result_csv_format = _service_request_value(request, "detailed_result_csv_format", nothing)
@@ -637,6 +639,7 @@ function _start_powerflow_run(request::AbstractDict; case_directory::Union{Nothi
         # on preparing_configuration for the whole estimation
         phase_callback = phase_callback,
         timestamp = se_timestamp,
+        cgmes_state_profiles = cgmes_state_profiles,
       )
     catch err
       err isa PowerFlowAborted && rethrow()
@@ -700,6 +703,7 @@ function _start_powerflow_run(request::AbstractDict; case_directory::Union{Nothi
       run_diagnostics = run_diagnostics,
       detailed_result_csv = detailed_result_csv,
       export_cgmes = export_cgmes,
+      cgmes_state_profiles = cgmes_state_profiles,
       phase_timings = phases,
       run_id = run_id,
       cancellation_token = cancellation_token,

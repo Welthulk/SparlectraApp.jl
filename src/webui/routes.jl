@@ -375,6 +375,9 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
     run_id = _webui_urldecode(path[(lastindex("/powerflow/result/") + 1):end])
     get(query, "autorefresh", "") == "1" || _webui_log_route!(log_root, "powerflow_status_opened", verb, path; status = "opened", run_id)
     return handle_powerflow_result(run_id)
+  elseif verb == "POST" && startswith(path, "/powerflow/result/") && endswith(path, "/cgmes-state-profiles")
+    encoded_run_id = path[(lastindex("/powerflow/result/") + 1):(lastindex(path) - lastindex("/cgmes-state-profiles"))]
+    return handle_cgmes_state_profiles(_webui_urldecode(encoded_run_id); output_root, application_root = _webui_application_root(), case_directory = runtime === nothing ? nothing : runtime.case_directory, operation_log = log_root)
   elseif verb == "POST" && startswith(path, "/powerflow/result/") && endswith(path, "/case-settings/save")
     prefix = "/powerflow/result/"
     suffix = "/case-settings/save"

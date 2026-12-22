@@ -277,6 +277,7 @@ const WEBUI_OPTION_SPECS = WebUIOptionSpec[
   # render the field (state estimation) reads the same configured value
   WebUIOptionSpec("output.csv_format", "detailed_result_csv_format", String, :select, "auto", ("auto", "technical", "excel_de", "excel_us"), :basic, :session, false),
   WebUIOptionSpec(nothing, "export_cgmes", Bool, :checkbox, false, (), :basic, :case, true),
+  WebUIOptionSpec(nothing, "cgmes_state_profiles", Bool, :checkbox, false, (), :basic, :case, true),
 ]
 
 const _WEBUI_OPTION_BY_FIELD = Dict{String,WebUIOptionSpec}(spec.field => spec for spec in WEBUI_OPTION_SPECS)
