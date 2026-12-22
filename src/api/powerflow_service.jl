@@ -70,9 +70,9 @@ function _resolve_powerflow_casefile(
   # a .powsybl table bundle is a directory; by its bare name it lies in the
   # case directory (a full path was returned by the isdir check above)
   is_bundle_name = extension == ".powsybl"
-  is_iidm || is_bundle_name || extension in (".m", ".jl", ".dat", ".zip", ".json") || throw(ArgumentError("Unsupported casefile extension: $(requested) (expected .m, .jl, .DAT, .zip, .json, .xiidm, or a .powsybl bundle directory)"))
+  is_iidm || is_bundle_name || extension in (".m", ".jl", ".dat", ".zip", ".json", ".uct") || throw(ArgumentError("Unsupported casefile extension: $(requested) (expected .m, .jl, .DAT, .zip, .json, .uct, .xiidm, or a .powsybl bundle directory)"))
   if isfile(requested)
-    if is_iidm || extension in (".zip", ".json")
+    if is_iidm || extension in (".zip", ".json", ".uct")
       return abspath(requested)
     end
     if extension == ".dat"
@@ -121,6 +121,12 @@ function _resolve_powerflow_casefile(
   if extension == ".json"
     local_scf = joinpath(trusted_directory, requested)
     isfile(local_scf) && return abspath(local_scf)
+    throw(ArgumentError("Case file not found: $(requested)"))
+  end
+  # a UCTE file is a local case as well: nothing to fetch for it
+  if extension == ".uct"
+    local_uct = joinpath(trusted_directory, requested)
+    isfile(local_uct) && return abspath(local_uct)
     throw(ArgumentError("Case file not found: $(requested)"))
   end
   if extension == ".dat"

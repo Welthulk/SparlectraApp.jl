@@ -1198,7 +1198,7 @@ function _webui_case_option_format(case_value::AbstractString, case_format_value
   chosen in ("matpower", "dtf_for001", "cgmes", "powsybl") && return Symbol(chosen)
   # scf and pgm name the same reader
   chosen in ("scf", "pgm") && return :scf
-  format_hint in (:matpower, :dtf_for001, :cgmes, :powsybl, :scf, :scf_series) && return format_hint
+  format_hint in (:matpower, :dtf_for001, :cgmes, :powsybl, :scf, :scf_series, :ucte) && return format_hint
   ext = lowercase(splitext(value)[2])
   ext in (".m", ".jl") && return :matpower
   ext == ".json" && return :scf
@@ -1869,7 +1869,7 @@ function render_case_page(;
   info_menu = _webui_powerflow_info_menu(; output_root, config_file = config_default, case_directory = effective_case_directory, operation_log)
   import_form = """
 <form id=\"case-import-form\" method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\" class=\"panel form-grid case-import-form\">
-<label class=\"span-2\">$(_webui_field_label("casefiles", "Import case files"))$(_webui_file_input("casefiles"; accept = ".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM", multiple = true))</label>
+<label class=\"span-2\">$(_webui_field_label("casefiles", "Import case files"))$(_webui_file_input("casefiles"; accept = ".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM,.uct,.UCT", multiple = true))</label>
 <div class=\"actions span-2\"><button class=\"secondary-button\" type=\"submit\">Import case files</button></div>
 </form>
 """

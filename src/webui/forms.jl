@@ -518,7 +518,7 @@ end
 # exported with "Save case as"/"Export as SCF" travels as three files
 # (case, sidecar, measurements); re-uploading all three together must bring
 # the sidecar along, or the settings the export carried are silently lost.
-_webui_supported_upload_case_extension(name::AbstractString)::Bool = lowercase(splitext(basename(String(name)))[2]) in (".m", ".dat", ".zip", ".csv", ".json", ".yaml", ".xml", ".xiidm")
+_webui_supported_upload_case_extension(name::AbstractString)::Bool = lowercase(splitext(basename(String(name)))[2]) in (".m", ".dat", ".zip", ".csv", ".json", ".yaml", ".xml", ".xiidm", ".uct")
 
 """
     _webui_scf_upload_reason(bytes) -> Union{Nothing,String}
@@ -842,6 +842,8 @@ function _webui_is_user_selectable_case(name::AbstractString)::Bool
   _, extension = splitext(lowered_name)
   # PowSyBl: the IIDM file
   endswith(lowered_name, ".xiidm") && return true
+  # UCTE: the .uct file
+  extension == ".uct" && return true
   endswith(lowered_name, ".sparlectra-webui.yaml") && return false
   # per-case configuration files travel next to their case and are not cases
   endswith(lowered_name, ".config.yaml") && return false
@@ -2160,6 +2162,7 @@ function _webui_case_format_hint(casefile::AbstractString; case_directory::Union
   ext == ".dat" && return :dtf_for001
   # PowSyBl before the CGMES rule: a .powsybl bundle is a directory too
   ext in (".powsybl", ".xiidm") && return :powsybl
+  ext == ".uct" && return :ucte
   (ext in (".zip", ".xml") || (isempty(ext) && isdir(value))) && return :cgmes
   return :auto
 end

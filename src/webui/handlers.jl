@@ -366,6 +366,8 @@ function handle_powerflow_case_import(form::AbstractDict; output_root::AbstractS
         end
       elseif ext == ".yaml"
         "case_config"
+      elseif ext == ".uct"
+        "ucte_case"
       else
         "matpower_case"
       end

@@ -922,7 +922,7 @@ form:
         end
         # .json is a Sparlectra Case Format case (#342); the import validates
         # the content before storing, so a foreign .json is refused by name
-        @test occursin("type=\"file\" name=\"casefiles\" accept=\".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM\" multiple", selection_html)
+        @test occursin("type=\"file\" name=\"casefiles\" accept=\".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM,.uct,.UCT\" multiple", selection_html)
         @test occursin("<input type=\"hidden\" name=\"config_file\" value=\"$(secondary_config)\">", selection_html)
         @test !occursin("name=\"for002_reference_file\"", selection_html)
         # the run page submits the SAME selected case and configuration as
@@ -1091,6 +1091,23 @@ form:
         missing_run = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "not_there.xiidm", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_missing")); case_directory = case_directory)
         @test missing_run["status"] == "failed"
         @test occursin("Case file not found: not_there.xiidm", missing_run["message"])
+        # a UCTE file (.uct) is a case file as well: the upload stores it,
+        # the chooser offers it, the case runs by its bare name with the
+        # format detected, and a name that is not there is a plain not-found
+        uct_source = joinpath(pkgdir(SparlectraAdapters), "data", "ucte_demo", "sp_ucte8.uct")
+        uct_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/import-cases", Dict("casefiles" => [SparlectraApp.WebUICaseUpload("sp_ucte8.uct", read(uct_source))]); output_root, runtime)
+        @test uct_response.status == 303
+        @test isfile(joinpath(case_directory, "sp_ucte8.uct"))
+        @test occursin("data-case-option=\"sp_ucte8.uct\"", String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case"; output_root, runtime).body))
+        @test SparlectraApp._webui_case_format_hint("sp_ucte8.uct"; case_directory = case_directory) == :ucte
+        uct_run = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "sp_ucte8.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_uct")); case_directory = case_directory)
+        end
+        @test uct_run["status"] == "succeeded"
+        @test uct_run["converged"] === true
+        missing_uct = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "not_there.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_missing_uct")); case_directory = case_directory)
+        @test missing_uct["status"] == "failed"
+        @test occursin("Case file not found: not_there.uct", missing_uct["message"])
         # (the runtime of this test set names a configuration file that does
         # not exist; the generator needs a real one)
         iidm_runtime = SparlectraApp._SparlectraWebUIRuntime(nothing, case_directory, Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, SparlectraApp.webui_operation_log_path(output_root), nothing, SparlectraApp.start_powerflow_run, false, false, time(), 0, nothing, IOBuffer(), ReentrantLock(), SparlectraApp._WebUIConnection())
