@@ -1853,7 +1853,7 @@ function handle_settings_save(form::AbstractDict; output_root::AbstractString = 
   case_format_raw = lowercase(strip(String(something(_webui_form_value(form, "case_format", ""), ""))))
   # scf and pgm name the same reader; both are accepted so the choice made
   # in the form survives the save (see _normalize_case_format)
-  case_format_raw in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl") && (form_updates["case_format"] = case_format_raw)
+  case_format_raw in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl", "ucte") && (form_updates["case_format"] = case_format_raw)
   # the SE section's save carries the measurement-set choice (a file name,
   # no option spec of its own): kept in the form block so the section arms
   # that set again on the next load (it was never stored)

@@ -89,7 +89,7 @@ that stores the counter in the job snapshot (see `webui_jobs.jl`).
 the switch to the batch phase comes with the first finished outage.
 
 Failure behavior: `contingency_unsupported_format` (not MATPOWER, CGMES,
-PowSyBl or Sparlectra Case Format),
+PowSyBl, UCTE or Sparlectra Case Format),
 `contingency_no_cases` (no in-service element of the requested kind),
 `invalid_request` (bad `kind`, unknown `scenario_source` or
 `screening_mode`, missing `scenario_file`), plus the shared import/config
@@ -134,7 +134,7 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
   # importCGMES. runContingencies! solves the base case itself, so an unsolved
   # net is all we hand it.
   format = detect_case_format(case_path)
-  format in (:matpower, :scf, :cgmes, :powsybl) || return _api_failure("contingency_unsupported_format", "N-1 contingency needs a MATPOWER, CGMES, PowSyBl or Sparlectra Case Format case; got format $(format).", run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
+  format in (:matpower, :scf, :cgmes, :powsybl, :ucte) || return _api_failure("contingency_unsupported_format", "N-1 contingency needs a MATPOWER, CGMES, PowSyBl, UCTE or Sparlectra Case Format case; got format $(format).", run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
   # id-addressed scenario sources need the typed case; a CGMES delivery
   # carries no referencable component ids, and the rejection NAMES the way
   # out (checked by a test on the message text). Fails fast, before the

@@ -25,7 +25,7 @@ solves exactly like the power-flow service).
 function _se_import_case(case_path::AbstractString, config; requested_format::Symbol = :auto)::ImportedCase
   format = detect_case_format(String(case_path); requested = requested_format)
   # format policy stays here (the wording is this service's contract)
-  format in (:scf, :matpower, :cgmes, :dtf_for001, :powsybl) || throw(ArgumentError("State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF or PowSyBl case; got format $(format)."))
+  format in (:scf, :matpower, :cgmes, :dtf_for001, :powsybl, :ucte) || throw(ArgumentError("State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF, PowSyBl or UCTE case; got format $(format)."))
   return import_case(String(case_path), config; requested_format = requested_format, run_kind = :state_estimation)
 end
 
@@ -351,7 +351,7 @@ function _se_service_import(case_path, config, run_id, config_file, output_dir, 
   # named separately: "unknown" alone would leave the caller guessing; the
   # detector's own message names the way out (the format to pass, or auto)
   format === :unknown && return nothing, format, _api_failure("se_unsupported_format", string("The case format could not be determined. ", reason), run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
-  format in (:matpower, :cgmes, :scf, :dtf_for001, :powsybl) || return nothing, format, _api_failure("se_unsupported_format", "State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF or PowSyBl case; got format $(format).", run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
+  format in (:matpower, :cgmes, :scf, :dtf_for001, :powsybl, :ucte) || return nothing, format, _api_failure("se_unsupported_format", "State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF, PowSyBl or UCTE case; got format $(format).", run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
   imported = try
     _se_import_case(case_path, config; requested_format = requested_format)
   catch err

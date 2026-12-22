@@ -1244,6 +1244,21 @@ form:
           SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "ieee14.xiidm", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_iidm_se"), "se_mode" => true, "measurement_file" => iidm_set); case_directory = case_directory)
         end
         @test iidm_se["status"] == "succeeded"
+        # the UCTE file takes the same run kinds: measurements generated
+        # from its power flow are estimated back (noise-free, so J stays at
+        # zero), and the N-1 sweep covers its seven branches in service
+        uct_kind(tag, extra) = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(merge(Dict{String,Any}("casefile" => "sp_ucte8.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_uct_" * tag)), extra); case_directory = case_directory)
+        end
+        uct_gen = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "sp_ucte8.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH); output_root, runtime = iidm_runtime)
+        uct_set = SparlectraApp._webui_urldecode(String(match(r"measurement_file=([^&#]+)", Dict(uct_gen.headers)["Location"]).captures[1]))
+        uct_se = uct_kind("se", Dict{String,Any}("se_mode" => true, "measurement_file" => uct_set))
+        @test uct_se["status"] == "succeeded"
+        @test uct_se["metadata"]["se_converged"] === true
+        @test uct_se["metadata"]["se_dof"] > 0
+        uct_n1 = uct_kind("n1", Dict{String,Any}("contingency_mode" => true))
+        @test uct_n1["status"] == "succeeded"
+        @test (uct_n1["metadata"]["contingency_cases"], uct_n1["metadata"]["contingency_converged"]) == (7, 7)
 
         # An incomplete CGMES delivery triggers the upload-time import
         # analysis: the message names the missing declared dependency and the

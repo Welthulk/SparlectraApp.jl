@@ -1803,7 +1803,7 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
     fmt = lowercase(strip(String(raw_format)))
     # scf and pgm name the same reader; both are accepted so the choice
     # made in the form survives the save (see _normalize_case_format)
-    if fmt in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl")
+    if fmt in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl", "ucte")
       conflict = _webui_case_format_conflict(path, fmt)
       if conflict === nothing
         values["case_format"] = fmt
