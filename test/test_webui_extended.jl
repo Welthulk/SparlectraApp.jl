@@ -3612,6 +3612,20 @@ function _webui_short_circuit_status_tests()
         page = SparlectraApp.render_line_diagram_page(net; title = "x", boxes, has_run = true)
         @test occursin("const RUN = true;", page) && occursin("\"Bus $(nb)\"", page)
         @test SparlectraApp._webui_json(Dict("a" => ["</script>"])) == "{\"a\":[\"\\u003c/script>\"]}"
+        # switching from the diagram: the run repeats with the switch
+        # positions it ran with, one entry per switch, the new one replacing
+        # an entry for the same mRID with or without the underscore
+        write(joinpath(run, "effective_config.yaml"), "cgmes_import:\n  switch_positions: [\"_SW1=open\", \"SW2=closed\"]\n")
+        ran = SparlectraApp._webui_run_switch_positions(run)
+        @test ran == ["_SW1=open", "SW2=closed"]
+        @test SparlectraApp._webui_switch_positions_with(ran, "SW1", false) == ["SW2=closed", "SW1=closed"]
+        @test SparlectraApp._webui_switch_positions_with(ran, "_SW3", true) == ["_SW1=open", "SW2=closed", "_SW3=open"]
+        @test isempty(SparlectraApp._webui_run_switch_positions(iso))
+        # a request without a valid position starts no run, a run without
+        # its folder neither
+        none(args...; kwargs...) = error("no run may start")
+        @test SparlectraApp.handle_line_diagram_switch(run_id, Dict("mrid" => "_SW1", "position" => "half"); output_root = dir, runner = none).status == 400
+        @test SparlectraApp.handle_line_diagram_switch("missing_run", Dict("mrid" => "_SW1", "position" => "open"); output_root = dir, runner = none).status == 404
       end
     finally
       # the slot is process-wide; the next testset finds it as before, and

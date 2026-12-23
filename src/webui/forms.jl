@@ -1242,9 +1242,10 @@ end
 function _webui_normalize_case_profile_form_value(field::AbstractString, value)
   value === nothing && return nothing
   value === missing && return nothing
-  # the PowSyBl slack list is a YAML list in the configuration and one
-  # semicolon-separated text in the form (the reader takes both spellings)
-  if String(field) == "powsybl_import_slack_ids" && value isa AbstractVector
+  # the PowSyBl slack list and the CGMES switch positions are YAML lists in
+  # the configuration and one semicolon-separated text in the form (the
+  # reader takes both spellings)
+  if String(field) in ("powsybl_import_slack_ids", "cgmes_switch_positions") && value isa AbstractVector
     return join((strip(string(v)) for v in value), "; ")
   end
   type = get(_WEBUI_CASE_PROFILE_FIELD_TYPES, String(field), String)

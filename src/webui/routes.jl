@@ -378,6 +378,9 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
   elseif verb == "POST" && startswith(path, "/powerflow/result/") && endswith(path, "/cgmes-state-profiles")
     encoded_run_id = path[(lastindex("/powerflow/result/") + 1):(lastindex(path) - lastindex("/cgmes-state-profiles"))]
     return handle_cgmes_state_profiles(_webui_urldecode(encoded_run_id); output_root, application_root = _webui_application_root(), case_directory = runtime === nothing ? nothing : runtime.case_directory, operation_log = log_root)
+  elseif verb == "POST" && startswith(path, "/powerflow/result/") && endswith(path, "/switch")
+    encoded_run_id = path[(lastindex("/powerflow/result/") + 1):(lastindex(path) - lastindex("/switch"))]
+    return handle_line_diagram_switch(_webui_urldecode(encoded_run_id), form; output_root, application_root = _webui_application_root(), case_directory = runtime === nothing ? nothing : runtime.case_directory, runner = runtime === nothing ? start_powerflow_run : runtime.runner, operation_log = log_root)
   elseif verb == "POST" && startswith(path, "/powerflow/result/") && endswith(path, "/case-settings/save")
     prefix = "/powerflow/result/"
     suffix = "/case-settings/save"

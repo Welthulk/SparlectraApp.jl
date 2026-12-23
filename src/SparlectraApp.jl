@@ -57,7 +57,7 @@ app_version()::VersionNumber = something(pkgversion(@__MODULE__), v"0.0.0")
 # fails at load time, never at the first click.
 import Sparlectra:
   # the typed readers of a configuration section (the webui section of this package)
-  _as_bool_cfg, _as_int_cfg, _as_optional_int_cfg, _as_string_cfg, _as_symbol_cfg, _merged_section, _raw_get,
+  _as_bool_cfg, _as_int_cfg, _as_optional_int_cfg, _as_string_cfg, _as_symbol_cfg, _merged_section, _raw_get, _config_id_list,
   _validate_allowed_symbol, _validate_nonnegative, _validate_positive,
   _flatten_config_values!, _qlimit_solver_kwargs, _sigma_table_type, qlimit_pv_to_pq_event_count, EnergyConsumer, ExternalNetworkInjection,
   IaMeas, ImagMeas, Isolated, LinearShuntCompensator, Load, PQ,

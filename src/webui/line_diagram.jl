@@ -8,24 +8,47 @@
 #          set values and the results of a run on click; without a renderer
 #          the info box of the Line diagram buttons.
 
-# imported nets with a layout, by case path; the entry is renewed when the
-# file changes
-const _WEBUI_LAYOUT_NET_CACHE = Dict{String,Tuple{Float64,Net}}()
+# imported nets with a layout, by case path and switch positions; the entry
+# is renewed when the file changes
+const _WEBUI_LAYOUT_NET_CACHE = Dict{Tuple{String,Vector{String}},Tuple{Float64,Net}}()
 const _WEBUI_LAYOUT_NET_CACHE_LOCK = ReentrantLock()
 
-# the net of a case as the power-flow run imports it
-function _webui_layout_net(path::AbstractString, config_file::AbstractString)::Net
+# the net of a case as the power-flow run imports it; `switch_positions`
+# (cgmes_import.switch_positions of a run) when the diagram shows a run that
+# operated switches
+function _webui_layout_net(path::AbstractString, config_file::AbstractString; switch_positions::Vector{String} = String[])::Net
   stamp = mtime(path)
-  hit = lock(() -> get(_WEBUI_LAYOUT_NET_CACHE, path, nothing), _WEBUI_LAYOUT_NET_CACHE_LOCK)
+  key = (String(path), switch_positions)
+  hit = lock(() -> get(_WEBUI_LAYOUT_NET_CACHE, key, nothing), _WEBUI_LAYOUT_NET_CACHE_LOCK)
   (hit !== nothing && hit[1] == stamp) && return hit[2]
-  cfg = resolve_config(isempty(strip(config_file)) ? DEFAULT_SPARLECTRA_CONFIG_PATH : String(config_file), String(path)).config
+  overrides = isempty(switch_positions) ? Dict{String,Any}() : Dict{String,Any}("cgmes_import.switch_positions" => switch_positions)
+  cfg = resolve_config(isempty(strip(config_file)) ? DEFAULT_SPARLECTRA_CONFIG_PATH : String(config_file), String(path), overrides).config
   net = import_case(String(path), cfg; run_kind = :powerflow).net
   # a few cases at a time: a large net costs memory as long as it is held
   lock(_WEBUI_LAYOUT_NET_CACHE_LOCK) do
     length(_WEBUI_LAYOUT_NET_CACHE) >= 4 && empty!(_WEBUI_LAYOUT_NET_CACHE)
-    _WEBUI_LAYOUT_NET_CACHE[String(path)] = (stamp, net)
+    _WEBUI_LAYOUT_NET_CACHE[key] = (stamp, net)
   end
   return net
+end
+
+# cgmes_import.switch_positions of a finished run, from the effective
+# configuration in its folder; empty when the run wrote none or set none
+function _webui_run_switch_positions(output_dir::AbstractString)::Vector{String}
+  file = joinpath(String(output_dir), "effective_config.yaml")
+  isfile(file) || return String[]
+  section = get(load_yaml_dict(file), "cgmes_import", nothing)
+  section isa AbstractDict || return String[]
+  return _config_id_list(get(section, "switch_positions", nothing))
+end
+
+# the switch list of a run with one switch set: an entry for the same mRID
+# (with or without the leading underscore) is replaced
+function _webui_switch_positions_with(positions::Vector{String}, mrid::AbstractString, open::Bool)::Vector{String}
+  norm(id) = lowercase(replace(strip(String(id)), r"^(urn:uuid:|_)" => ""))
+  out = String[p for p in positions if norm(first(split(p, '='; limit = 2))) != norm(mrid)]
+  push!(out, string(strip(String(mrid)), "=", open ? "open" : "closed"))
+  return out
 end
 
 # rows of a result CSV as dictionaries by column name; the delimiter and the
@@ -383,7 +406,7 @@ _webui_json(v::AbstractVector)::String = string("[", join((_webui_json(x) for x 
 _webui_json(d::AbstractDict)::String = string("{", join((string(_webui_json(string(k)), ":", _webui_json(v)) for (k, v) in d), ","), "}")
 
 """
-    render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer) -> String
+    render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer, switch_action) -> String
 
 The page of the line diagram: a chooser when the layout has more than one
 diagram, the SVG of diagram `diagram` drawn by `renderer` (the renderer
@@ -391,10 +414,13 @@ registered with `register_layout_renderer!`), and a value box per clicked
 element with the content of `boxes` (see `_webui_diagram_boxes`): the set
 values and, with `has_run`, a result column. At most four boxes are open
 side by side; a fifth click closes the oldest, a click on an element already
-shown marks its box. All box contents are in the page, nothing is fetched.
+shown marks its box. All box contents are in the page, nothing is fetched. With `switch_action`
+(the switch route of a finished run of a CGMES case) the box of a switch
+with an mRID shows its position and a button that posts the mRID and the
+other position there: the run is repeated with that switch operated.
 Throws `ArgumentError` when no renderer is registered.
 """
-function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, boxes::AbstractDict = Dict{String,Dict{String,Any}}(), has_run::Bool = false, base_query::AbstractString = "", renderer = layout_renderer())::String
+function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, boxes::AbstractDict = Dict{String,Dict{String,Any}}(), has_run::Bool = false, base_query::AbstractString = "", renderer = layout_renderer(), switch_action::AbstractString = "")::String
   renderer === nothing && throw(ArgumentError("render_line_diagram_page: no layout renderer is registered"))
   L = net.layout
   esc = _webui_escape
@@ -423,6 +449,9 @@ body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; 
 .ld-vbox th, .ld-vbox td { padding: 1px 8px 1px 0; text-align: left; vertical-align: top; }
 .ld-vbox th { color: #8b949e; font-weight: normal; }
 .ld-vbox td.ld-sec { padding-top: 6px; color: #8b949e; }
+.ld-vbox form { margin-top: 6px; }
+.ld-vbox button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; padding: 3px 8px; font: 12px sans-serif; cursor: pointer; }
+.ld-vbox button:hover { border-color: #ffd33d; }
 </style></head><body>
 <div class="ld-head"><strong>""", esc(title), "</strong> ", chooser, """<span class="ld-note">""", esc(note), """</span></div>
 <div id="ld-svg">""", svg, """</div>
@@ -430,6 +459,7 @@ body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; 
 <script>
 const B = """, _webui_json(boxes), """;
 const RUN = """, has_run ? "true" : "false", """;
+const SWITCH_URL = """, _webui_json(switch_action), """;
 // a click opens a box next to the boxes already open: at most four, a fifth
 // closes the oldest; a second click on an element already shown marks its box
 const MAX_BOXES = 4;
@@ -451,6 +481,28 @@ function closeBox(b) {
   b.div.remove();
   mark(b.el, false);
 }
+// a switch with an mRID: its position and, on the diagram of a finished run,
+// a button that repeats the run with the switch in the other position
+function switchForm(el) {
+  const mrid = el.getAttribute('data-mrid');
+  const open = el.getAttribute('data-open') === 'true';
+  const wrap = document.createElement('div');
+  wrap.appendChild(cell('div', 'position: ' + (open ? 'open' : 'closed')));
+  if (!SWITCH_URL) { return wrap; }
+  const f = document.createElement('form');
+  f.method = 'post';
+  f.action = SWITCH_URL;
+  [['mrid', mrid], ['position', open ? 'closed' : 'open']].forEach(function (kv) {
+    const i = document.createElement('input');
+    i.type = 'hidden'; i.name = kv[0]; i.value = kv[1];
+    f.appendChild(i);
+  });
+  const b = cell('button', open ? 'Close and recompute' : 'Open and recompute');
+  b.type = 'submit';
+  f.appendChild(b);
+  wrap.appendChild(f);
+  return wrap;
+}
 function openBox(key, el) {
   const known = shown.find(function (b) { return b.key === key; });
   if (known) {
@@ -460,7 +512,7 @@ function openBox(key, el) {
   }
   if (shown.length >= MAX_BOXES) { closeBox(shown[0]); }
   const t = el.querySelector('title');
-  const box = B[key] || {title: t ? t.textContent : key, rows: []};
+  const box = B[el.getAttribute('data-kind') + ':' + el.getAttribute('data-index')] || {title: t ? t.textContent : key, rows: []};
   const div = document.createElement('div');
   div.className = 'ld-vbox';
   const close = cell('a', 'close');
@@ -489,6 +541,7 @@ function openBox(key, el) {
     });
     div.appendChild(tab);
   }
+  if (el.getAttribute('data-mrid')) { div.appendChild(switchForm(el)); }
   row.appendChild(div);
   const b = {key: key, el: el, div: div};
   close.addEventListener('click', function (ev) { ev.preventDefault(); closeBox(b); });
@@ -498,7 +551,9 @@ function openBox(key, el) {
 document.getElementById('ld-svg').addEventListener('click', function (ev) {
   const el = ev.target.closest('[data-kind]');
   if (!el) { return; }
-  openBox(el.getAttribute('data-kind') + ':' + el.getAttribute('data-index'), el);
+  // a switch the import did not keep has index 0: its mRID tells it apart
+  const mrid = el.getAttribute('data-mrid');
+  openBox(mrid ? 'switch:' + mrid : el.getAttribute('data-kind') + ':' + el.getAttribute('data-index'), el);
 });
 </script></body></html>""")
 end
@@ -507,7 +562,9 @@ end
     handle_line_diagram(query; run_id, output_root, case_directory, config_file) -> SparlectraWebUIResponse
 
 The line diagram of the case `query["casefile"]`, or with `run_id` of the
-case of that run with its values. Without a registered layout renderer the
+case of that run with its values; a finished run is drawn with the switch
+positions it ran with, and its switches can be operated (see
+`handle_line_diagram_switch`). Without a registered layout renderer the
 page of the info box (the buttons open the box in place; this answers a
 bookmarked or typed address); for a case without a layout a page that says
 so.
@@ -520,6 +577,7 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
   output_dir = ""
   base_query = ""
   searched = String[]
+  finished = false
   if isempty(run_id)
     # the user's case folder, the scratch space, then the shipped cases
     # (read in place); the message names every place searched
@@ -532,13 +590,49 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
     case_path = text(get(job, "resolved_casefile", nothing))
     isempty(case_path) && (case_path = text(get(job, "casefile", nothing)))
     output_dir = text(get(job, "output_dir", nothing))
+    finished = !(lowercase(text(get(job, "status", ""))) in _WEBUI_ACTIVE_RUN_STATUSES)
   end
   message(msg) = _webui_html(string("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Line diagram</title></head><body style=\"font-family:sans-serif\"><p>", _webui_escape(msg), "</p></body></html>"); status = 404)
   (isempty(case_path) || !(isfile(case_path) || isdir(case_path))) && return message(isempty(run_id) ? _webui_case_not_found_message(String(get(query, "casefile", "")), searched) : "Case not found: $(case_path)")
-  net = _webui_layout_net(case_path, config_file)
+  positions = isempty(output_dir) ? String[] : _webui_run_switch_positions(output_dir)
+  net = _webui_layout_net(case_path, config_file; switch_positions = positions)
   net.layout === nothing && return message("The case $(basename(case_path)) has no diagram layout. A CGMES delivery with a DL profile or an SCF file with a sparlectra.layout block has one; an SCF file written by another program has none.")
   diagram = something(tryparse(Int, String(get(query, "diagram", "1"))), 1)
   1 <= diagram <= length(net.layout.diagrams) || (diagram = 1)
   boxes = _webui_diagram_boxes(net, output_dir)
-  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer))
+  switch_action = (!isempty(run_id) && finished) ? "/powerflow/result/$(_webui_urlencode(run_id))/switch" : ""
+  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer, switch_action))
+end
+
+"""
+    handle_line_diagram_switch(run_id, form; output_root, application_root, case_directory, runner, operation_log) -> SparlectraWebUIResponse
+
+POST /powerflow/result/<run_id>/switch, the button in the box of a switch
+on the line diagram of a finished run: the switch `form["mrid"]` goes to
+`form["position"]` (`open` or `closed`). The run is repeated with its
+recorded settings and the switch positions it ran with plus this one
+(`cgmes_import.switch_positions`), and the answer redirects to the result
+page of the new run, whose line diagram shows the switch in its new
+position. Refused while a run is active; the run itself refuses an mRID the
+import cannot keep as a link.
+"""
+function handle_line_diagram_switch(run_id::AbstractString, form::AbstractDict; output_root::AbstractString, application_root::AbstractString = _webui_application_root(), case_directory = nothing, runner = start_powerflow_run, operation_log::AbstractString = output_root)::SparlectraWebUIResponse
+  run_id = basename(String(run_id))
+  _safe_powerflow_run_id(run_id) || return _webui_html(render_webui_error(400, "Unsafe run id."); status = 400)
+  mrid = strip(String(something(_webui_form_value(form, "mrid", ""), "")))
+  position = lowercase(strip(String(something(_webui_form_value(form, "position", ""), ""))))
+  (isempty(mrid) || !(position in ("open", "closed"))) && return _webui_html(render_webui_error(400, "A switch needs its mRID and the position open or closed."); status = 400)
+  result = get_powerflow_result(run_id)
+  outdir = String(something(get(result, "output_dir", nothing), ""))
+  isdir(outdir) || return _webui_html(render_webui_error(404, "The folder of run $(run_id) is not available any more."); status = 404)
+  _webui_active_job(; states = _POWERFLOW_WEBUI_BLOCKING_STATES) === nothing || return _webui_html(render_webui_error(409, "A run is active; operate the switch when it has finished."); status = 409)
+  positions = _webui_switch_positions_with(_webui_run_switch_positions(outdir), mrid, position == "open")
+  rerun = Dict{String,Any}(k => v for (k, v) in _webui_run_repeat_fields(result))
+  rerun["cgmes_switch_positions"] = join(positions, "; ")
+  started = handle_powerflow_run(rerun; default_output_root = output_root, application_root, case_directory, runner, operation_log)
+  record_webui_operation!(operation_log, "line_diagram_switch"; route = "/powerflow/result/$(run_id)/switch", method = "POST", user_action = true, run_id = run_id, mrid = mrid, position = position, new_run_id = get(started, "run_id", nothing), message = get(started, "message", nothing))
+  if haskey(started, "run_id") && !haskey(started, "reason")
+    return _webui_redirect("/powerflow/result/$(_webui_urlencode(started["run_id"]))")
+  end
+  return _webui_html(render_powerflow_result(started); status = 400)
 end
