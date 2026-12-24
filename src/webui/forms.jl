@@ -1109,6 +1109,14 @@ function _webui_locate_case(casefile::AbstractString, case_directory::Union{Noth
   return (nothing, searched)
 end
 
+# the path of a case for the sections of a page: where `_webui_locate_case`
+# finds it (a shipped case is read in place), else its place in the case folder
+function _webui_case_path(case::AbstractString, case_directory::Union{Nothing,AbstractString})::String
+  name = String(case)
+  isabspath(name) && return name
+  return something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+end
+
 # The message of a case that is in none of the places searched.
 _webui_case_not_found_message(casefile::AbstractString, searched::AbstractVector{<:AbstractString})::String =
   isempty(searched) ? "Case not found: $(casefile)" : "Case not found: $(casefile) (searched: $(join(searched, ", ")))"
@@ -1355,7 +1363,7 @@ function _webui_case_config_field_values(casefile::AbstractString, case_director
   name = strip(String(casefile))
   isempty(name) && return values
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   (isfile(path) || isdir(path)) || return values
   merged = Dict{String,Any}()
   if lowercase(splitext(path)[2]) == ".json" && isfile(path)
@@ -1491,7 +1499,7 @@ no table, and the run stops with the same named error as an API run
 instead of replacing the stored value with empty cells.
 """
 function _webui_sigma_level_table(case_path::AbstractString, case_directory, config_file::AbstractString)
-  path = isabspath(String(case_path)) ? String(case_path) : (case_directory === nothing ? String(case_path) : joinpath(String(case_directory), String(case_path)))
+  path = _webui_case_path(case_path, case_directory)
   vns, err = _webui_case_voltage_levels(path, config_file)
   configured = SESigmaLevel[]
   editable = true
@@ -1590,7 +1598,7 @@ cannot be read, `editable` is false and `error` names the reason; the page
 then posts no table.
 """
 function _webui_tap_exclusion_table(case_path::AbstractString, case_directory, config_file::AbstractString)
-  path = isabspath(String(case_path)) ? String(case_path) : (case_directory === nothing ? String(case_path) : joinpath(String(case_directory), String(case_path)))
+  path = _webui_case_path(case_path, case_directory)
   _, err, _, trafos = _webui_case_import_facts(path, config_file)
   te = TapEstimationConfig()
   editable = true
@@ -1659,7 +1667,7 @@ function _webui_case_source_file(casefile::AbstractString, case_directory; appli
   name = String(strip(String(casefile)))
   isempty(name) && return nothing
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   if !isfile(path) && !isabspath(name) && !occursin('/', name) && !occursin('\\', name)
     bundled = _webui_bundled_case_source(application_root, name)
     bundled === nothing || (path = bundled)
@@ -1749,7 +1757,7 @@ function _webui_case_config_dropped_keys(casefile::AbstractString, case_director
   name = strip(String(casefile))
   isempty(name) && return String[]
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   (lowercase(splitext(path)[2]) == ".json" && isfile(path)) || return String[]
   dropped = String[]
   try
@@ -1774,7 +1782,7 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
   name = strip(String(casefile))
   isempty(name) && return values
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   cfg_path = try
     case_config_path(path)
   catch err
@@ -1857,7 +1865,7 @@ function _webui_case_has_config_file(casefile::AbstractString, case_directory)::
   name = strip(String(casefile))
   isempty(name) && return false
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   (isfile(path) || isdir(path)) || return false
   return isfile(case_config_path(path))
 end

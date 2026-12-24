@@ -866,6 +866,11 @@ function run_webui_fast_tests()
             selected(body) = (m = match(r"<select id=\"model_nominal_frequency_hz\"[^>]*>(.*?)</select>"s, body); m === nothing ? nothing : (s = match(r"<option value=\"([^\"]*)\" selected>", m.captures[1]); s === nothing ? nothing : s.captures[1]))
             case_page(name; runtime=rt) = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case?casefile=" * name; output_root=root, runtime).body)
             rendered(body, field) = occursin("name=\"" * field * "\"", body)
+            # a shipped case that is not in the user's folder is read in place:
+            # its page has the tap table and the diagram button all the same
+            shipped = case_page("sp_case14.scf.json")
+            @test !isfile(joinpath(cases, "sp_case14.scf.json"))
+            @test !occursin("case file not found", shipped) && occursin("casefile=sp_case14.scf.json", shipped) && occursin("Line diagram", shipped)
             # what the browser posts from the Case page options form: every
             # rendered input, the first value per name (the hidden false of a
             # checkbox pair), the selected option of a select that is not

@@ -1938,7 +1938,7 @@ function render_case_page(;
 </form>
 """
   # the Line diagram button only for a case that carries a layout
-  selected_case_path = isempty(strip(selected_casefile)) ? "" : isabspath(selected_casefile) ? String(selected_casefile) : joinpath(String(effective_case_directory), String(selected_casefile))
+  selected_case_path = isempty(strip(selected_casefile)) ? "" : _webui_case_path(selected_casefile, effective_case_directory)
   line_diagram_html = !isempty(selected_case_path) && _webui_case_has_layout(selected_case_path) ? _webui_line_diagram_button("/powerflow/line-diagram?casefile=$(_webui_urlencode(selected_casefile))"; class = "button secondary-button", title = "Open the line diagram of the selected case in its own window.") : ""
   # chooser + export live in ONE form: Enter in the combobox resolves via the
   # hidden resolve button, the export buttons post the same casefile value
