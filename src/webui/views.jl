@@ -194,6 +194,44 @@ function _webui_select(name, values, selected, extra_attrs::AbstractString = "")
   return "<select id=\"$(name)\" name=\"$(name)\"$(attrs)>$(options)</select>"
 end
 
+# A folded block carrying `data-remember` keeps the state its reader left it
+# in: the browser stores open or closed under the attribute's key and the
+# next page with that key starts the same way (the result page of an active
+# run swaps its content in place every few seconds, and a block the reader
+# opened must not close each time).
+# Without a stored state the block starts as the server rendered it.
+const _WEBUI_REMEMBER_DETAILS_SCRIPT = """<script>
+(function () {
+  var keyOf = function (d) { return 'sparlectra.details.' + d.getAttribute('data-remember'); };
+  // called on page load and after every in-place swap of <main>: the page
+  // of an active run replaces its content without loading again, and the
+  // new block arrives as the server rendered it
+  window.sparlectraRestoreDetails = function () {
+    document.querySelectorAll('details[data-remember]').forEach(function (d) {
+      try {
+        var stored = window.localStorage.getItem(keyOf(d));
+        if (stored === 'open') d.open = true;
+        if (stored === 'closed') d.open = false;
+      } catch (e) {
+        // storage switched off in the browser: the block works, it only forgets
+      }
+    });
+  };
+  // toggle does not bubble, so the listener sits on the document in the
+  // capture phase and also serves blocks swapped in later
+  document.addEventListener('toggle', function (event) {
+    var d = event.target;
+    if (!d || !d.hasAttribute || !d.hasAttribute('data-remember')) return;
+    try {
+      window.localStorage.setItem(keyOf(d), d.open ? 'open' : 'closed');
+    } catch (e) {
+      // storage switched off in the browser
+    }
+  }, true);
+  window.sparlectraRestoreDetails();
+})();
+</script>"""
+
 # A normal form POST gives the browser nothing to show while the server
 # works, so a slow action (generating a measurement set solves the case; the
 # topology test runs several estimations) is indistinguishable from a page
@@ -490,6 +528,8 @@ $(latency_banner)<main class="$(main_class)"$(refresh_attrs)>$(back_button)<h1>$
           // Still an interim page (warming up / run active): swap in place to
           // keep polling without stacking history entries.
           target.replaceWith(document.importNode(newMain, true));
+          // the swapped-in blocks take the state their reader left them in
+          if (window.sparlectraRestoreDetails) window.sparlectraRestoreDetails();
           scheduleAutoRefresh();
         } else {
           // Terminal page reached. Do a REAL reload: scripts inside a
@@ -507,7 +547,7 @@ $(latency_banner)<main class="$(main_class)"$(refresh_attrs)>$(back_button)<h1>$
   };
   scheduleAutoRefresh();
 })();
-</script>$(_WEBUI_BUSY_FORM_SCRIPT)$(_WEBUI_FILE_FIELD_SCRIPT)$(_WEBUI_HELP_SEARCH_SCRIPT)</body></html>"""
+</script>$(_WEBUI_BUSY_FORM_SCRIPT)$(_WEBUI_REMEMBER_DETAILS_SCRIPT)$(_WEBUI_FILE_FIELD_SCRIPT)$(_WEBUI_HELP_SEARCH_SCRIPT)</body></html>"""
 end
 
 # true for a package extension: Julia records it in the extension table
@@ -1088,7 +1128,8 @@ function _webui_case_context(;
   # the shipped cases (data/scf, data/PGM, ...) are always offered; they are
   # read where the package ships them, a copy goes to the user's folder only
   # when something is saved next to one
-  casefiles = sort!(unique!(vcat(casefiles, _webui_bundled_scf_options(application_root))); by = lowercase)
+  shipped_casefiles = _webui_bundled_case_options(application_root)
+  casefiles = sort!(unique!(vcat(casefiles, shipped_casefiles)); by = _webui_case_order)
   # without a case folder of the caller the pages use the user case folder
   # below the output root, as the handlers do; the shipped data/mpower of
   # the package is read only and never a case folder (the case list resolved
@@ -1182,7 +1223,7 @@ function _webui_case_context(;
   # does not fit the file would otherwise split the two.
   case_frequency, frequency_usable = _webui_case_frequency_state(effective_case_value, effective_case_directory; application_root)
   frequency_applies = frequency_usable && case_frequency === nothing
-  return (; profile_values, profile_path, profile_notice, case_file_notice, case_format_notice, casefiles, effective_case_directory, for002_candidates, existing_value, manual_value, effective_case_value, format_hint, case_format_value, dat_case_assistance, sc_state, scen_is_scf, qsts_state, option_format, frequency_applies, case_frequency)
+  return (; profile_values, profile_path, profile_notice, case_file_notice, case_format_notice, casefiles, shipped_casefiles, effective_case_directory, for002_candidates, existing_value, manual_value, effective_case_value, format_hint, case_format_value, dat_case_assistance, sc_state, scen_is_scf, qsts_state, option_format, frequency_applies, case_frequency)
 end
 
 # The case format that decides which format-bound options a page renders:
@@ -1195,10 +1236,10 @@ function _webui_case_option_format(case_value::AbstractString, case_format_value
   value = strip(String(case_value))
   isempty(value) && return nothing
   chosen = lowercase(strip(_webui_form_string(case_format_value)))
-  chosen in ("matpower", "dtf_for001", "cgmes", "powsybl") && return Symbol(chosen)
+  chosen in ("matpower", "dtf_for001", "cgmes", "powsybl", "ucte") && return Symbol(chosen)
   # scf and pgm name the same reader
   chosen in ("scf", "pgm") && return :scf
-  format_hint in (:matpower, :dtf_for001, :cgmes, :powsybl, :scf, :scf_series) && return format_hint
+  format_hint in (:matpower, :dtf_for001, :cgmes, :powsybl, :scf, :scf_series, :ucte) && return format_hint
   ext = lowercase(splitext(value)[2])
   ext in (".m", ".jl") && return :matpower
   ext == ".json" && return :scf
@@ -1405,8 +1446,10 @@ document.addEventListener('DOMContentLoaded', function () {
       caseComboboxList.hidden = !open;
       caseInput.setAttribute('aria-expanded', open ? 'true' : 'false');
     };
+    const caseComboboxGroups = caseComboboxList === null ? [] : Array.prototype.slice.call(caseComboboxList.querySelectorAll('.case-combobox-group'));
     const filterCaseList = function (filterText) {
       const needle = String(filterText).trim().toLowerCase();
+      caseComboboxGroups.forEach(function (item) { item.hidden = needle !== ''; });
       caseComboboxOptions.forEach(function (item) {
         item.hidden = needle !== '' && item.getAttribute('data-case-option').toLowerCase().indexOf(needle) === -1;
         item.classList.remove('active');
@@ -1564,7 +1607,7 @@ end
 # the two CGMES selects) curated option labels; the strings are the ones
 # the former hand-written fieldsets carried
 const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
-  "cgmes_start_values" => (label = "CGMES start values", title = "auto uses the delivery's own SvVoltage state when it carries one and falls back to the flat start otherwise; sv and flat force one of the two.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = Dict("auto" => "Automatic (SV state when available, default)", "sv" => "Imported SV state", "flat" => "Flat start")),
+  "cgmes_start_values" => (label = "CGMES start values", title = "auto uses the delivery's own SvVoltage state when it carries one and the flat start otherwise; sv, dc and flat force one of them.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = Dict("auto" => "Automatic (SV state when available, default)", "sv" => "Imported SV state", "dc" => "DC start", "flat" => "Flat start")),
   "cgmes_require_boundary" => (label = "Require boundary set", title = "Fail the CGMES import when topology references stay unresolved (boundary set missing). Uncheck to import an incomplete delivery anyway.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
   "cgmes_infer_base_voltages" => (label = "Infer missing base voltages", title = "Reconstruct missing nominal voltages from SV voltages and transformer ratings when the delivery has no BaseVoltage catalog. Pair with an unchecked boundary set.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
   "cgmes_equivalent_injection_as_source" => (label = "Equivalent injections as source", title = "Import an EquivalentInjection on the SV angle reference node or on a boundary node as a voltage-regulating source at the SV voltage of its node, with the short-circuit power from its r/x; the one on the SV angle reference is the slack. Off, the injection stays as mapped.", attrs = " data-cgmes-start-values-field", input_attrs = "", option_labels = nothing),
@@ -1574,6 +1617,7 @@ const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
   "powsybl_import_hvdc_mode" => (label = "HVDC converters", title = "HVDC converter model of a PowSyBl network: fixed injections reproduce the OpenLoadFlow snapshot (rectifier draw and inverter delivery with the loss factors); a paired controller is not implemented yet and is rejected at import.", attrs = " data-powsybl-import-field", input_attrs = "", option_labels = Dict("fixed_injection" => "Fixed injections (default)", "paired_control" => "Paired controller (not implemented)")),
   "powsybl_import_remote_regulation" => (label = "Remote voltage regulation", title = "A generator that regulates another bus: remote attaches an outer-loop machine voltage control on the regulated bus (reproduces OpenLoadFlow), hold_local keeps it PV at its own bus with the target voltage, pq makes it a fixed injection.", attrs = " data-powsybl-import-field", input_attrs = "", option_labels = Dict("hold_local" => "Hold the target at the unit's own bus", "pq" => "Fixed P and Q", "remote" => "Outer-loop control of the regulated bus (default)")),
   "powsybl_import_multi_slack" => (label = "One slack per synchronous component", title = "Every synchronous component gets its own slack generator (the regulating unit with the largest max_p). Uncheck to leave the other components without a reference; they are then reported as islands without a reference.", attrs = " data-powsybl-import-field", input_attrs = "", option_labels = nothing),
+  "cgmes_switch_positions" => (label = "Switch positions", title = "Switches kept as bus links with a set position, mRID=open or mRID=closed, separated by semicolons; the line diagram of a run writes them when a switch is operated there. Empty imports every switch as delivered.", attrs = " data-cgmes-start-values-field", input_attrs = " placeholder=\"mRID=open; mRID=closed\"", option_labels = nothing),
   "powsybl_import_slack_ids" => (label = "Slack generator ids", title = "Generator ids that become the slack of their component, separated by semicolons; empty lets the largest max_p decide.", attrs = " data-powsybl-import-field", input_attrs = " placeholder=\"GEN1; GEN2\"", option_labels = nothing),
   "powsybl_import_base_mva" => (label = "System base MVA", title = "Per-unit base of the built network; PowSyBl files carry no base, so 100 MVA is the default.", attrs = " data-powsybl-import-field", input_attrs = " min=\"1\" step=\"1\"", option_labels = nothing),
   "matpower_import_auto_profile" => (label = "MATPOWER auto-profile", title = "", attrs = " data-matpower-import-field", input_attrs = "", option_labels = nothing),
@@ -1598,7 +1642,8 @@ const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
 # model.bus_shunt_model in the MATPOWER, DTF and CGMES constructors (an SCF
 # file records the model of each shunt); model.tap_changer_model in the
 # MATPOWER and DTF builds; cgmes_import.* and powsybl_import.* in their own
-# adapters; the DTF outage run fields only on the DTF branch of the run
+# adapters; model.switch_positions only in the SCF build,
+# model.tap_positions there and in the CGMES import; the DTF outage run fields only on the DTF branch of the run
 # (api/run_api.jl); the QSTS mode of the Runs page only on an SCF time
 # series (api/run_qsts_service.jl). matpower_export.write_solution and the MATPOWER export
 # artifact act on every format. The system frequency renders for every
@@ -1612,6 +1657,9 @@ const _WEBUI_FIELD_CASE_FORMATS = Dict{String,Vector{Symbol}}(
   "cgmes_equivalent_injection_as_source" => [:cgmes],
   "cgmes_hvdc_mode" => [:cgmes],
   "cgmes_area_source" => [:cgmes],
+  "cgmes_switch_positions" => [:cgmes],
+  "model_switch_positions" => [:scf],
+  "model_tap_positions" => [:scf, :cgmes],
   "powsybl_import_hvdc_mode" => [:powsybl],
   "powsybl_import_remote_regulation" => [:powsybl],
   "powsybl_import_multi_slack" => [:powsybl],
@@ -1655,7 +1703,7 @@ end
 # convention; each is an :adapter-scope spec without a same-named struct
 # field
 const _WEBUI_ADAPTER_SECTIONS = (
-  (adapter = CGMESAdapter(), key = :cgmes, prefix = "cgmes_import.", order = ("cgmes_start_values", "cgmes_require_boundary", "cgmes_infer_base_voltages", "cgmes_read_dynamics", "cgmes_equivalent_injection_as_source", "cgmes_hvdc_mode", "cgmes_area_source"), extras = ()),
+  (adapter = CGMESAdapter(), key = :cgmes, prefix = "cgmes_import.", order = ("cgmes_start_values", "cgmes_require_boundary", "cgmes_infer_base_voltages", "cgmes_read_dynamics", "cgmes_equivalent_injection_as_source", "cgmes_hvdc_mode", "cgmes_area_source", "cgmes_switch_positions"), extras = ()),
   (adapter = PowsyblAdapter(), key = :powsybl, prefix = "powsybl_import.", order = ("powsybl_import_hvdc_mode", "powsybl_import_remote_regulation", "powsybl_import_multi_slack", "powsybl_import_slack_ids", "powsybl_import_base_mva"), extras = ()),
   (adapter = MatpowerAdapter(), key = :matpower, prefix = "matpower_import.", order = ("matpower_import_auto_profile", "matpower_import_ratio", "matpower_import_shift_sign", "matpower_import_shift_unit", "matpower_import_bus_shunt_model", "matpower_import_dcline_mode", "matpower_import_pv_voltage_source", "matpower_import_compare_voltage_reference", "transformer_tap_changer_model", "matpower_import_apply_bus_names", "matpower_export_write_solution"), extras = ("matpower_import_auto_profile", "matpower_import_bus_shunt_model", "matpower_import_compare_voltage_reference", "matpower_export_write_solution")),
   (adapter = DTFAdapter(), key = :dtf, prefix = "", order = (), extras = ()),
@@ -1779,7 +1827,7 @@ end
 # select is not posted, and the case save drops the key for such a case
 # (_webui_case_save_plan). The value comes from the form state, which takes
 # an SCF file's meta.f_nom over the configuration (webui_form_state).
-function _webui_system_frequency_html(profile_values; applies::Bool = true, file_value::Union{Nothing,Float64} = nothing)::String
+function _webui_system_frequency_html(profile_values; applies::Bool = true, file_value::Union{Nothing,Float64} = nothing, option_format::Union{Nothing,Symbol} = nothing)::String
   field = "model_nominal_frequency_hz"
   spec = _webui_option_spec(field)
   selected = file_value === nothing ? _webui_selected(profile_values, field, spec.default) : file_value
@@ -1808,7 +1856,18 @@ function _webui_system_frequency_html(profile_values; applies::Bool = true, file
     "<label", applies ? "" : " class=\"disabled\"", ">", _webui_field_label(field, "System frequency"),
     "<select id=\"", field, "\" name=\"", field, "\"", applies ? "" : " disabled", ">", opts, "</select></label>",
     "<p class=\"field-hint span-2\">", hint, stored, "</p>",
+    _webui_field_applies("model_switch_positions", option_format) ? _webui_model_positions_html(profile_values, "model_switch_positions", "Switch positions", "12=open; 34.from=open") : "",
+    _webui_field_applies("model_tap_positions", option_format) ? _webui_model_positions_html(profile_values, "model_tap_positions", "Tap positions", option_format === :cgmes ? "mRID of the tap changer=3" : "12.ratio=3; 12.phase=-2") : "",
     "</fieldset>")
+end
+
+# a position list of the case (model.switch_positions, model.tap_positions);
+# the line diagram of a run writes its own list per run, this one is stored
+# with the case
+function _webui_model_positions_html(profile_values, field::AbstractString, label::AbstractString, placeholder::AbstractString)::String
+  value = _webui_input_value(profile_values, field, _webui_option_default(field))
+  return string("<label>", _webui_field_label(field, label),
+    "<input name=\"", field, "\" type=\"text\" placeholder=\"", _webui_escape(placeholder), "\" value=\"", _webui_escape(string(value)), "\"></label>")
 end
 
 """
@@ -1859,22 +1918,27 @@ function render_case_page(;
   import_html = isempty(strip(import_message)) && isempty(download_html) ? "" : "<div class=\"alert info case-import-result\" role=\"status\">$(_webui_escape(import_message))$(download_html)</div>"
   dtf_details_attrs = dat_case_assistance ? " class=\"span-2 dtf-internal-section is-dat-selected\" open" : " class=\"span-2 dtf-internal-section\""
   dat_hint_html = dat_case_assistance ? "<p id=\"dtf-dat-format-hint\" class=\"field-hint dat-format-hint span-2\" role=\"status\"><strong>.DAT selected:</strong> using internal DTF diagnostics.</p>" : "<p id=\"dtf-dat-format-hint\" class=\"field-hint dat-format-hint span-2\" role=\"status\" hidden></p>"
-  case_options = join((begin
+  case_option(casefile) = begin
     has_settings = isfile(_webui_case_settings_path(output_root, casefile; case_directory = effective_case_directory))
     label = has_settings ? "$(casefile) ★" : casefile
     "<li role=\"option\" data-case-option=\"$(_webui_escape(casefile))\" title=\"Right-click to delete this case from the case directory\">$(_webui_escape(label))</li>"
-  end for casefile in ctx.casefiles), "")
+  end
+  # the shipped cases first, under a heading of their own: a user folder with
+  # many downloads would bury them
+  shipped = Set{String}(ctx.shipped_casefiles)
+  case_group(title, names) = isempty(names) ? "" : string("<li class=\"case-combobox-group\" role=\"presentation\">", title, "</li>", join(case_option(n) for n in names))
+  case_options = string(case_group("Shipped cases", [n for n in ctx.casefiles if n in shipped]), case_group("Own and downloaded cases", [n for n in ctx.casefiles if !(n in shipped)]))
   case_input = "<span class=\"case-combobox\" data-case-combobox><input id=\"casefile\" name=\"casefile\" autocomplete=\"off\" spellcheck=\"false\" role=\"combobox\" aria-expanded=\"false\" aria-controls=\"case-combobox-list\" data-case-settings-reload=\"true\" value=\"$(_webui_escape(effective_case_value))\" placeholder=\"case14.m or /path/to/FOR001.DAT\" data-format-hint=\"$(ctx.format_hint)\"><button type=\"button\" id=\"case-combobox-toggle\" class=\"case-combobox-toggle\" aria-label=\"Show available cases\" tabindex=\"-1\">&#9662;</button><ul id=\"case-combobox-list\" class=\"case-combobox-list\" role=\"listbox\" hidden>$(case_options)</ul></span>"
   config_default = isempty(selected_config_file) ? DEFAULT_SPARLECTRA_CONFIG_PATH : selected_config_file
   info_menu = _webui_powerflow_info_menu(; output_root, config_file = config_default, case_directory = effective_case_directory, operation_log)
   import_form = """
-<form id=\"case-import-form\" method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\" class=\"panel form-grid case-import-form\">
-<label class=\"span-2\">$(_webui_field_label("casefiles", "Import case files"))$(_webui_file_input("casefiles"; accept = ".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM", multiple = true))</label>
+<form id=\"case-import-form\" method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\" class=\"panel form-grid case-import-form\" data-busy=\"Importing case files…\">
+<label class=\"span-2\">$(_webui_field_label("casefiles", "Import case files"))$(_webui_file_input("casefiles"; accept = ".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM,.uct,.UCT", multiple = true))</label>
 <div class=\"actions span-2\"><button class=\"secondary-button\" type=\"submit\">Import case files</button></div>
 </form>
 """
   # the Line diagram button only for a case that carries a layout
-  selected_case_path = isempty(strip(selected_casefile)) ? "" : isabspath(selected_casefile) ? String(selected_casefile) : joinpath(String(effective_case_directory), String(selected_casefile))
+  selected_case_path = isempty(strip(selected_casefile)) ? "" : _webui_case_path(selected_casefile, effective_case_directory)
   line_diagram_html = !isempty(selected_case_path) && _webui_case_has_layout(selected_case_path) ? _webui_line_diagram_button("/powerflow/line-diagram?casefile=$(_webui_urlencode(selected_casefile))"; class = "button secondary-button", title = "Open the line diagram of the selected case in its own window.") : ""
   # chooser + export live in ONE form: Enter in the combobox resolves via the
   # hidden resolve button, the export buttons post the same casefile value
@@ -1897,16 +1961,16 @@ $(dat_hint_html)
 $(ctx.case_format_notice)<details$(dtf_details_attrs)>
 <summary>Input format</summary>
 <fieldset>
-<label>$(_webui_field_label("case_format", "Case input format"))<select name="case_format"><option value="auto"$(_webui_form_string(case_format_value) == "auto" ? " selected" : "")>Auto</option><option value="matpower"$(_webui_form_string(case_format_value) == "matpower" ? " selected" : "")>MATPOWER</option><option value="dtf_for001"$(_webui_form_string(case_format_value) == "dtf_for001" ? " selected" : "")>DTF diagnostics (experimental/internal)</option><option value="cgmes"$(_webui_form_string(case_format_value) == "cgmes" ? " selected" : "")>CGMES (ENTSO-E, folder or ZIP)</option><option value="scf"$(_webui_form_string(case_format_value) == "scf" ? " selected" : "")>Sparlectra Case Format (.scf.json)</option><option value="pgm"$(_webui_form_string(case_format_value) == "pgm" ? " selected" : "")>power-grid-model JSON (input.json)</option><option value="powsybl"$(_webui_form_string(case_format_value) == "powsybl" ? " selected" : "")>PowSyBl (IIDM file)</option></select></label>
+<label>$(_webui_field_label("case_format", "Case input format"))<select name="case_format"><option value="auto"$(_webui_form_string(case_format_value) == "auto" ? " selected" : "")>Auto</option><option value="matpower"$(_webui_form_string(case_format_value) == "matpower" ? " selected" : "")>MATPOWER</option><option value="dtf_for001"$(_webui_form_string(case_format_value) == "dtf_for001" ? " selected" : "")>DTF diagnostics (experimental/internal)</option><option value="cgmes"$(_webui_form_string(case_format_value) == "cgmes" ? " selected" : "")>CGMES (ENTSO-E, folder or ZIP)</option><option value="scf"$(_webui_form_string(case_format_value) == "scf" ? " selected" : "")>Sparlectra Case Format (.scf.json)</option><option value="pgm"$(_webui_form_string(case_format_value) == "pgm" ? " selected" : "")>power-grid-model JSON (input.json)</option><option value="powsybl"$(_webui_form_string(case_format_value) == "powsybl" ? " selected" : "")>PowSyBl (IIDM file)</option><option value="ucte"$(_webui_form_string(case_format_value) == "ucte" ? " selected" : "")>UCTE (.uct)</option></select></label>
 <p class="field-help">SCF and power-grid-model JSON are read by the same importer; the <code>sparlectra</code> block is optional, so a plain power-grid-model dataset loads as well. <em>Auto</em> already resolves every <code>.json</code> to that reader, so these two entries only matter when the extension does not say it.</p>
 $(_webui_adapter_options_html(:cgmes, profile_values; option_format = fmt))
 $(_webui_adapter_options_html(:powsybl, profile_values; option_format = fmt))
 $(show_powsybl ? "<p class=\"field-help\" data-powsybl-import-field>PowSyBl only: a <code>.xiidm</code> file is read as it is. <a href=\"/help/reference#webui_powsybl\" target=\"_blank\" rel=\"noopener noreferrer\">Help on PowSyBl IIDM files</a>.</p>" : "")
-$(show_cgmes ? "<p class=\"field-help\" data-cgmes-start-values-field>CGMES only: <em>Flat start</em> lets the solver earn the solution itself; <em>Imported SV state</em> starts Newton-Raphson from the delivery's own SvVoltage solution (competing start-value machines are forced off). The SV comparison check (<code>sv_compare.csv</code>) runs either way.</p>" : "")
+$(show_cgmes ? "<p class=\"field-help\" data-cgmes-start-values-field>CGMES only: <em>Flat start</em> lets the solver earn the solution itself; <em>DC start</em> adds the angles of a DC power flow, phase shifters included; <em>Imported SV state</em> starts Newton-Raphson from the delivery's own SvVoltage solution (competing start-value machines are forced off). The SV comparison check (<code>sv_compare.csv</code>) runs either way.</p>" : "")
 $(input_format_note)
 </fieldset>
 </details>
-$(_webui_system_frequency_html(profile_values; applies = ctx.frequency_applies, file_value = ctx.case_frequency))
+$(_webui_system_frequency_html(profile_values; applies = ctx.frequency_applies, file_value = ctx.case_frequency, option_format = fmt))
 <fieldset class=\"import-section\" data-import-conventions-section>
 <legend>$(import_conventions_legend)</legend>
 <p class=\"field-hint span-2\" data-import-conventions-hint hidden>Not applicable to the selected CGMES or PowSyBl case: these options steer MATPOWER (and DTF) parsing only. The CGMES and PowSyBl importers read the delivery's own conventions; Export Solution stays available.</p>
@@ -1950,6 +2014,7 @@ function _webui_settings_sections_html(; profile_values, config_default, profile
 <label data-nr-only-field>$(_webui_field_label("power_flow_max_iter", "Maximum iterations"))<input name=\"power_flow_max_iter\" type=\"number\" min=\"1\" value=\"$(_webui_input_value(profile_values, "power_flow_max_iter", _webui_option_default("power_flow_max_iter")))\"></label>
 <fieldset class=\"contingency-screening-options\">
 <legend>N-1 contingency</legend>
+<details class=\"collapsible-options\"><summary>N-1 and scenario settings</summary>
 <label>$(_webui_field_label("contingency_max_iter", "Outage max iterations"))<input name=\"contingency_max_iter\" type=\"number\" step=\"1\" min=\"1\" value=\"$(_webui_input_value(profile_values, "contingency_max_iter", _webui_option_default("contingency_max_iter")))\"></label>
 <label>$(_webui_field_label("contingency_screening_mode", "Screening"))$(_webui_select("contingency_screening_mode", _webui_option_allowed_values("contingency_screening_mode"), _webui_selected(profile_values, "contingency_screening_mode", _webui_option_default("contingency_screening_mode"))))</label>
 <label>$(_webui_field_label("contingency_screening_margin_pct", "Margin to a limit (percent)"))<input name=\"contingency_screening_margin_pct\" type=\"number\" step=\"any\" min=\"0\" value=\"$(_webui_input_value(profile_values, "contingency_screening_margin_pct", _webui_option_default("contingency_screening_margin_pct")))\"></label>
@@ -1967,6 +2032,7 @@ function _webui_settings_sections_html(; profile_values, config_default, profile
 <label>$(_webui_field_label("contingency_pairs_rule", "Pair rule"))$(_webui_select("contingency_pairs_rule", _webui_option_allowed_values("contingency_pairs_rule"), _webui_selected(profile_values, "contingency_pairs_rule", _webui_option_default("contingency_pairs_rule"))))</label>
 <label>$(_webui_field_label("contingency_pairs_max_pairs", "Pair limit"))<input name=\"contingency_pairs_max_pairs\" type=\"number\" step=\"1\" min=\"1\" value=\"$(_webui_input_value(profile_values, "contingency_pairs_max_pairs", _webui_option_default("contingency_pairs_max_pairs")))\"></label>
 <p class=\"field-help\">N-1 and scenario runs only. <strong>Outage max iterations</strong> limits every outage solve; the base case keeps <strong>Maximum iterations</strong> above, so a smaller value here makes a long N-1 run faster. <code>flag</code> estimates every outage with one Woodbury-corrected Newton step on the base factorisation and solves in full only the outages whose estimate comes within the margin of a limit; <code>only</code> keeps the estimates. Off by default: a one-step estimate cannot see every outage class (a generator falling to PQ), so check the screened share on your network once before relying on it.</p>
+</details>
 </fieldset>
 <fieldset class=\"distributed-slack-options\" data-nr-only-field>
 <legend>Distributed slack</legend>
@@ -1979,6 +2045,7 @@ function _webui_settings_sections_html(; profile_values, config_default, profile
 <p class=\"field-help\">Delimiter and decimal separator of every CSV file the run writes (result tables, short circuit, state estimation, AC islands, contingencies); <code>excel_de</code> for a German Excel, <code>excel_us</code> for an English one, <code>technical</code> for comma and dot.</p>
 <label class=\"check span-2 detailed-csv-options\"><input name=\"detailed_result_csv\" type=\"hidden\" value=\"false\"><input name=\"detailed_result_csv\" type=\"checkbox\" value=\"true\"$(_webui_checked(profile_values, "detailed_result_csv", _webui_option_default("detailed_result_csv")))>$(_webui_field_label("detailed_result_csv", "Write bus/branch CSV files (bus_voltages_complex, branch_flows, bus_powers)"))</label>
 <label class=\"check span-2\"><input name=\"export_cgmes\" type=\"hidden\" value=\"false\"><input name=\"export_cgmes\" type=\"checkbox\" value=\"true\"$(_webui_checked(profile_values, "export_cgmes", _webui_option_default("export_cgmes")))>$(_webui_field_label("export_cgmes", "Export case as CGMES delivery (EQ+TP+SSH+SV, ZIP)"))</label>
+<label class=\"check span-2\"><input name=\"cgmes_state_profiles\" type=\"hidden\" value=\"false\"><input name=\"cgmes_state_profiles\" type=\"checkbox\" value=\"true\"$(_webui_checked(profile_values, "cgmes_state_profiles", _webui_option_default("cgmes_state_profiles")))>$(_webui_field_label("cgmes_state_profiles", "Write CGMES state profiles after the run (SSH+SV, ZIP, CGMES cases)"))</label>
 <details class=\"span-2 expert-section\">
 <summary>Advanced options</summary>
 $(config_maintenance)
@@ -3185,6 +3252,63 @@ function _webui_cgmes_export_summary(result::AbstractDict)::Union{Nothing,String
   end
 end
 
+# A run that can get CGMES state profiles from the history: a successful
+# plain power flow or state estimation of a CGMES case.
+function _webui_cgmes_state_profiles_eligible(result::AbstractDict)::Bool
+  get(result, "success", false) == true || return false
+  metadata = get(result, "metadata", Dict{String,Any}())
+  metadata isa AbstractDict || return false
+  string(get(metadata, "input_format_detected", "")) == "cgmes" || return false
+  return string(something(get(metadata, "run_mode", ""), "")) in ("", "se")
+end
+
+# The form fields that repeat `result` with its recorded settings, for the
+# state profiles from the history: the SE repeat fields plus the
+# on_unobservable of the run (the SE repeat buttons set that one), or for a
+# power flow the case, the configuration and the recorded settings.
+function _webui_run_repeat_fields(result::AbstractDict)::Vector{Pair{String,String}}
+  metadata = get(result, "metadata", Dict{String,Any}())
+  metadata isa AbstractDict || (metadata = Dict{String,Any}())
+  settings = get(metadata, "webui_request_settings", nothing)
+  if string(something(get(metadata, "run_mode", ""), "")) == "se"
+    fields = _webui_se_rerun_fields(result)
+    key = "state_estimation.observability.on_unobservable"
+    settings isa AbstractDict && get(settings, key, nothing) !== nothing && push!(fields, "se_on_unobservable" => string(settings[key]))
+    return fields
+  end
+  fields = Pair{String,String}["casefile" => basename(String(something(get(result, "casefile", nothing), ""))),
+                               "config_file" => String(something(get(result, "config_file", nothing), ""))]
+  settings isa AbstractDict && _webui_settings_as_fields!(fields, settings)
+  return fields
+end
+
+# CGMES state profiles (SSH, SV) of the solved state: the file when the run
+# or a later request from the history wrote it, the reason when the run
+# skipped or failed it, else the button that writes them for an eligible
+# run. Returns nothing for every other run.
+function _webui_cgmes_state_profiles_summary(result::AbstractDict)::Union{Nothing,String}
+  metadata = get(result, "metadata", Dict{String,Any}())
+  metadata isa AbstractDict || (metadata = Dict{String,Any}())
+  run_id = String(something(get(result, "run_id", nothing), ""))
+  od = String(something(get(result, "output_dir", nothing), ""))
+  if !isempty(od) && isfile(joinpath(od, CGMES_STATE_PROFILES_NAME))
+    profiles = string(get(metadata, "cgmes_state_profiles_profiles", ""))
+    notices = string(get(metadata, "cgmes_state_profiles_notices", ""))
+    badge = isempty(notices) ? "" : " <span class=\"status-badge status-warning\">$(_webui_escape(notices))</span>"
+    return "<a href=\"/powerflow/artifact/$(_webui_urlencode(run_id))/$(CGMES_STATE_PROFILES_NAME)\">$(CGMES_STATE_PROFILES_NAME)</a>" *
+           (isempty(profiles) ? "" : " <code>$(_webui_escape(profiles))</code>") * badge
+  end
+  status = string(something(get(metadata, "cgmes_state_profiles_status", ""), ""))
+  status == "skipped" && return "<span class=\"status-badge status-warning\">skipped: $(_webui_escape(string(get(metadata, "cgmes_state_profiles_skip_reason", ""))))</span>"
+  # a failed write can be repeated with the button below
+  failed = status == "failed" ? "<span class=\"status-badge status-error\">failed: $(_webui_escape(string(get(metadata, "cgmes_state_profiles_error", ""))))</span> " : ""
+  (_webui_cgmes_state_profiles_eligible(result) && !isempty(run_id)) || return isempty(failed) ? nothing : failed
+  kind = string(something(get(metadata, "run_mode", ""), "")) == "se" ? "state estimation" : "power flow"
+  return failed * "<form method=\"post\" action=\"/powerflow/result/$(_webui_urlencode(run_id))/cgmes-state-profiles\" class=\"inline-form\" data-busy=\"Repeating the $(kind) for the CGMES state profiles…\">" *
+         "<button type=\"submit\" class=\"secondary-button\">Write CGMES state profiles (SSH+SV)</button> " *
+         "<span class=\"field-help\">repeats the $(kind) with the settings of this run and stores the ZIP in its folder</span></form>"
+end
+
 # CGMES runs: compact SV-comparison summary from the run metadata (written by
 # the mandatory compareWithSV check). Returns nothing for non-CGMES runs,
 # the metadata keys only exist on the CGMES path.
@@ -3267,7 +3391,11 @@ end
 
 function render_powerflow_result(result::AbstractDict)::String
   run_id = get(result, "run_id", "")
-  rows = join(("<tr><th>$(_webui_escape(field))</th><td>$(_webui_escape(_webui_result_value(result, field)))</td></tr>" for field in _WEBUI_RESULT_FIELDS), "")
+  # the detail table carries only the fields this run has a value for (a
+  # CGMES run has none of the DTF fields, a finished run no abort time)
+  detail_values = [(field, _webui_escape(_webui_result_value(result, field))) for field in _WEBUI_RESULT_FIELDS]
+  filter!(fv -> !isempty(strip(fv[2])), detail_values)
+  rows = join(("<tr><th>$(_webui_escape(field))</th><td>$(value)</td></tr>" for (field, value) in detail_values), "")
   status = lowercase(string(get(result, "status", "unknown")))
   active = status in _WEBUI_ACTIVE_RUN_STATUSES
   diagnose_probe = _webui_is_completed_diagnose(result)
@@ -3301,6 +3429,10 @@ function render_powerflow_result(result::AbstractDict)::String
     Tuple(live)
   else
     base = [("Run status", status_badge), case_card, phase_card, ("Solver", "<code>$(_webui_escape(solver_name))</code>")]
+    # iterations and mismatch up here: the detail table below is folded
+    iterations = get(result, "iterations", nothing)
+    mismatch = get(result, "final_mismatch", nothing)
+    iterations isa Integer && push!(base, ("Convergence", "<strong>$(iterations) iterations</strong>$(mismatch isa Real ? " · mismatch " * string(round(Float64(mismatch); sigdigits = 3)) : "")"))
     solver_name == "dc" && push!(base, ("Model", "<span class=\"status-badge status-info\">DC solution</span>"))
     solver_elapsed = _webui_solver_elapsed_seconds(result)
     solver_elapsed === nothing || push!(base, ("Solver time", "<strong>$(_webui_escape(_format_elapsed_duration(solver_elapsed)))</strong>"))
@@ -3321,6 +3453,8 @@ function render_powerflow_result(result::AbstractDict)::String
     qsts_summary === nothing || push!(base, ("QSTS", qsts_summary))
     cgmes_export_summary = _webui_cgmes_export_summary(result)
     cgmes_export_summary === nothing || push!(base, ("CGMES export", cgmes_export_summary))
+    state_profiles_summary = _webui_cgmes_state_profiles_summary(result)
+    state_profiles_summary === nothing || push!(base, ("CGMES state profiles", state_profiles_summary))
     auto_summary = _webui_auto_mode_summary(result)
     auto_summary === nothing || push!(base, ("Auto mode", auto_summary))
     rescue_summary = _webui_rescue_summary(result)
@@ -3358,6 +3492,12 @@ function render_powerflow_result(result::AbstractDict)::String
     isempty(String(run_id)) ? "" :
     "$(abort_hint)$(hard_reset)$(interrupted)<div class=\"actions\">$(abort_form)<a class=\"button\" href=\"/powerflow/artifacts/$(_webui_urlencode(run_id))\">View artifacts</a>$(diagram_link)$(bad_data_link)<a class=\"button\" href=\"/powerflow/artifact-zip/$(_webui_urlencode(run_id))\">Download all artifacts as ZIP</a><a class=\"button\" href=\"/powerflow/result/$(_webui_urlencode(run_id))\">Refresh status</a></div>"
   refresh_url = active && !isempty(String(run_id)) ? "/powerflow/result/$(_webui_urlencode(run_id))?autorefresh=1" : nothing
+  # folded: the summary above says what a reader looks for first. The
+  # block keeps the state the reader left it in, also across the reloads
+  # of an active run. A run that did not succeed is always open, reason and
+  # message are what is looked for there.
+  details_failed = !active && !(status in ("success", "succeeded"))
+  details_table = "<details class=\"collapsible-options\"$(details_failed ? " open" : " data-remember=\"run-details\"")><summary>Run details ($(length(detail_values)) entries)</summary><table class=\"details\">$(rows)</table></details>"
   save_section = active ? "" : _webui_case_settings_save_section(result)
   se_tap_section = active ? "" : _webui_se_tap_section(result)
   se_sigma_section = active ? "" : _webui_se_sigma_level_section(result)
@@ -3375,7 +3515,7 @@ function render_powerflow_result(result::AbstractDict)::String
   # reads like a crashed power flow, and the residual it measured (which IS
   # the answer) looks like the symptom of one.
   diagnose_probe && (runtime_notice *= "<div class=\"alert info\"><strong>This is a diagnosis, not a solve.</strong> The self-check takes exactly one step from the case's own stored voltages (<code>max_iter = 1</code>, no rescue, Q-limit handling off), so a remaining residual is the RESULT and not a failure. The numbers below therefore show one iteration and a non-zero mismatch by design; <code>diagnose.log</code> names the worst bus and what to do about it.</div>")
-  return _webui_layout(_webui_result_page_title(result), "<section class=\"panel\">$(result_summary)$(runtime_notice)<table class=\"details\">$(rows)</table>$(active_hint)$(links)$(se_chain_section)</section>$(se_observability_section)$(se_multi_area_section)$(se_placement_section)$(n1_table_section)$(qsts_section)$(se_tap_section)$(se_sigma_section)$(se_topology_section)$(save_section)"; show_back = true, refresh_url)
+  return _webui_layout(_webui_result_page_title(result), "<section class=\"panel\">$(result_summary)$(runtime_notice)$(details_table)$(active_hint)$(links)$(se_chain_section)</section>$(se_observability_section)$(se_multi_area_section)$(se_placement_section)$(n1_table_section)$(qsts_section)$(se_tap_section)$(se_sigma_section)$(se_topology_section)$(save_section)"; show_back = true, refresh_url)
 end
 
 # N-1 / scenario result table on the run result page: the browser must show WHICH case was
@@ -5201,6 +5341,15 @@ function _webui_se_rerun_fields(result::AbstractDict)::Vector{Pair{String,String
   end
   settings = get(metadata, "webui_request_settings", nothing)
   settings isa AbstractDict || return fields
+  return _webui_settings_as_fields!(fields, settings)
+end
+
+## The recorded settings of a run (`webui_request_settings`) as form fields,
+## appended to `fields`: configuration overrides by their form field, the
+## request-only fields as they are, the sigma table as its se_sigma_lvl_*
+## rows. Left out: on_unobservable (the SE repeat buttons set it) and the
+## case and configuration file (the caller posts them).
+function _webui_settings_as_fields!(fields::Vector{Pair{String,String}}, settings::AbstractDict)::Vector{Pair{String,String}}
   text(v) = v isa Bool ? (v ? "true" : "false") : string(v)
   for key in sort!([String(k) for k in keys(settings)])
     v = settings[key]
@@ -5701,7 +5850,7 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
   # measurement-set re-upload (same import path as the Case page, returning
   # to this section afterwards)
   upload_form = string(
-    "<form method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\">",
+    "<form method=\"post\" action=\"/powerflow/import-cases\" enctype=\"multipart/form-data\" data-busy=\"Uploading…\">",
     "<input type=\"hidden\" name=\"return_to\" value=\"stateestimation\">",
     "<input type=\"hidden\" name=\"return_case\" value=\"$(esc(selected_case))\">",
     "<label title=\"Measurement table or CSV v1. Offered for a case when its # case: line names it, when its # cgmes_model: line names the EQ model of a CGMES case, or when its file name starts with the case name and a dot; otherwise for no case.\">Upload measurement file $(_webui_file_input("casefiles"; accept = ".csv", id = "measurements"))</label> ",
@@ -5777,6 +5926,9 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
     "<p class=\"field-help\">Turns an ideal set into a realistic one without recomputing anything: the values are perturbed, the sigmas stay. The result lands next to the case as <code>&lt;case&gt;.noisy.measurements.csv</code> and is preselected afterwards.</p>",
   ) : ""
   run_form = isempty(selected_case) ? "<p>Select a case to run a state estimation.</p>" : (isempty(measurements) && case_measurement_rows == 0) ? string(
+    # folded: without a set the section would otherwise show the notice and
+    # the whole sigma table on an already long page
+    "<details class=\"collapsible-options\"><summary>No measurement set for this case</summary>",
     "<p>No measurement set in the case directory belongs to $(esc(selected_case)). Generate one with the measurement generator above, or upload a set whose <code># case:</code> line names this case (Import on the PowerFlow page).</p>",
     # the sigma table already matters before the first set: the generator
     # writes its sigmas, so it can be set and saved here on its own; the
@@ -5789,6 +5941,7 @@ function render_se_form(; cases::Vector{String} = String[], measurements::Vector
     _webui_sigma_level_fieldset(sigma_levels),
     "<button type=\"submit\" class=\"secondary-button\" title=\"Save the sigma table into this case's configuration file; the generator and the next run use it.\">Save settings for this case</button>",
     "</form>",
+    "</details>",
   ) : string(
     carries_note,
     noise_form,
@@ -5937,9 +6090,12 @@ function _webui_tap_exclusion_fieldset(table)::String
     "<fieldset class=\"span-2 se-tap-exclusion-options\"><legend>State estimation: tap estimation per transformer $(_webui_help_link("state_estimation.tap_estimation.exclude", "Tap estimation per transformer"))</legend>",
     editable ? string("<input type=\"hidden\" name=\"se_tap_trafo_n\" value=\"", length(rows), "\"><input type=\"hidden\" name=\"se_tap_machine_configured\" value=\"", table.include_machine ? "true" : "false", "\">", keep) : "",
     isempty(table.error) ? "" : string("<p class=\"alert warning\">", esc(table.error), "</p>"),
+    # collapsed by default: a large case lists hundreds of transformers
+    string("<details class=\"collapsible-options\"><summary>", length(rows), " transformer(s) with a tap changer, ", count(r -> r.estimate, rows), " estimated</summary>"),
     body,
     keep_note,
     "<p class=\"field-help\">Unchecked transformers keep their transferred step (reason excluded). Machine transformers are unchecked by default: their step is calculated after the estimation when Q is measured on every bus of the machine node, otherwise they keep their step. <em>Save case options</em> writes the choice into the case configuration (<code>state_estimation.tap_estimation.exclude</code>, <code>include_machine_transformers</code>).</p>",
+    "</details>",
     "</fieldset>",
   )
 end

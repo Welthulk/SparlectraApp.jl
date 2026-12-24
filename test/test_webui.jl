@@ -185,7 +185,7 @@ function run_webui_fast_tests()
             SparlectraApp._webui_stage_bundled_case!(app_root, cache, "sp_case14.scf.json")
             # the shipped CGMES deliveries are bundled as one ZIP per case,
             # packed into the case cache on first use and importable as is
-            @test "sp_case14_cgmes.zip" in SparlectraApp._webui_bundled_scf_options(app_root)
+            @test "sp_case14_cgmes.zip" in SparlectraApp._webui_bundled_case_options(app_root)
             demo_zip = SparlectraApp._webui_stage_bundled_case!(app_root, cache, "sp_case14_cgmes.zip")
             @test demo_zip == joinpath(cache, "sp_case14_cgmes.zip") && isfile(demo_zip)
             @test length(importCGMES(path=demo_zip, name="sp_case14_cgmes").net.nodeVec) == 14
@@ -866,6 +866,11 @@ function run_webui_fast_tests()
             selected(body) = (m = match(r"<select id=\"model_nominal_frequency_hz\"[^>]*>(.*?)</select>"s, body); m === nothing ? nothing : (s = match(r"<option value=\"([^\"]*)\" selected>", m.captures[1]); s === nothing ? nothing : s.captures[1]))
             case_page(name; runtime=rt) = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case?casefile=" * name; output_root=root, runtime).body)
             rendered(body, field) = occursin("name=\"" * field * "\"", body)
+            # a shipped case that is not in the user's folder is read in place:
+            # its page has the tap table and the diagram button all the same
+            shipped = case_page("sp_case14.scf.json")
+            @test !isfile(joinpath(cases, "sp_case14.scf.json"))
+            @test !occursin("case file not found", shipped) && occursin("casefile=sp_case14.scf.json", shipped) && occursin("Line diagram", shipped)
             # what the browser posts from the Case page options form: every
             # rendered input, the first value per name (the hidden false of a
             # checkbox pair), the selected option of a select that is not
@@ -931,7 +936,7 @@ function run_webui_fast_tests()
             @test rendered(body60, "matpower_export_write_solution")
             @test selected(body60) == "60.0"
             @test freq_disabled(body60)
-            @test occursin("data-hidden-options=\"12\"", body60)
+            @test occursin("data-hidden-options=\"13\"", body60)
             @test SparlectraApp.webui_form_state(selected_casefile="freq60.scf.json", case_directory=cases)["model_nominal_frequency_hz"] == 60.0
             # an SCF file without f_nom: the select is enabled and shows the
             # configured key

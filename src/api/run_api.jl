@@ -233,7 +233,7 @@ function _normalize_case_format(value)::Symbol
   # (`scf_import.jl:85-97`). Callers who have a PGM file should not have to
   # know that it is read by something called SCF.
   format === :pgm && return :scf
-  format in (:auto, :matpower, :dtf_for001, :cgmes, :scf, :powsybl) || throw(ArgumentError("case_format must be auto, matpower, dtf_for001, cgmes, scf, powsybl, or pgm; got $(repr(value))."))
+  format in (:auto, :matpower, :dtf_for001, :cgmes, :scf, :powsybl, :ucte) || throw(ArgumentError("case_format must be auto, matpower, dtf_for001, cgmes, scf, powsybl, ucte, or pgm; got $(repr(value))."))
   return format
 end
 
@@ -398,7 +398,9 @@ writes Excel-friendly bus-voltage and branch-flow CSV artifacts. Optional
 `detailed_result_csv_format` accepts `auto`, `technical`, `excel_de`, or `excel_us`.
 The legacy `detailed_result_csv_semicolon=true` maps to `excel_de` when the
 explicit format is omitted. Artifact generation does not change PowerFlow run
-success.
+success. The run holds the garbage collector off from the import to the
+written result and switches it on again when it ends, also after an error
+([`with_gc_paused`](@ref), `runtime.gc_pause`).
 """
 function run_sparlectra_api(;
   casefile::AbstractString,
@@ -492,6 +494,7 @@ function _run_sparlectra_api(;
   detailed_result_csv_format = nothing,
   detailed_result_csv_semicolon::Bool = false,
   export_cgmes::Bool = false,
+  cgmes_state_profiles::Bool = false,
   phase_timings::AbstractDict = Dict{Symbol,Float64}(),
   run_id::String,
   cancellation_token = nothing,
@@ -500,9 +503,14 @@ function _run_sparlectra_api(;
 )::SparlectraApiResult
   options = _ApiRunOptions(case_format, for002_reference_file, dtf_outage_selection, dtf_outage_selection_mode, config_overrides,
     performance_timing, detailed_result_csv_format, phase_timings, cancellation_token, phase_callback, operation_callback)
-  return _run_sparlectra_api_body(String(casefile), String(config_file), String(output_dir), run_dtf_outages, compare_for002_outages,
-    write_outage_artifacts, write_outage_matpower_exports, matpower_export_requested, String(config_override_source), run_diagnostics,
-    detailed_result_csv, detailed_result_csv_semicolon, export_cgmes, run_id, options)
+  # the garbage collector is off from the import to the written result and
+  # on again when the run ends (runtime.gc_pause): one collection after the
+  # run instead of many during it
+  return with_gc_paused() do
+    _run_sparlectra_api_body(String(casefile), String(config_file), String(output_dir), run_dtf_outages, compare_for002_outages,
+      write_outage_artifacts, write_outage_matpower_exports, matpower_export_requested, String(config_override_source), run_diagnostics,
+      detailed_result_csv, detailed_result_csv_semicolon, export_cgmes, cgmes_state_profiles, run_id, options)
+  end
 end
 
 # one run.log line naming the start keys the flat start switched off for
@@ -531,6 +539,7 @@ function _run_sparlectra_api_body(
   detailed_result_csv::Bool,
   detailed_result_csv_semicolon::Bool,
   export_cgmes::Bool,
+  cgmes_state_profiles::Bool,
   run_id::String,
   options::_ApiRunOptions,
 )::SparlectraApiResult
@@ -667,17 +676,23 @@ function _run_sparlectra_api_body(
   # without it).
   cgmes_export_sc_line_data = nothing
   cgmes_export_sc_source = nothing
+  # the CGMES import whose delivered models the optional state profiles
+  # refer to; only the CGMES branch sets it
+  state_profiles_import = nothing
   # the configuration handed to the import and the one the import returned
   # for the solve: they differ in the start keys a flat start or
   # cgmes_import.start_values switch for this run, and effective_config.yaml
   # is rewritten with the used values after the import
   import_input_config = config
   run_start_config = Ref{SparlectraConfig}(config)
+  switch_memory = _switch_memory(case_path)
   run_start_reason = Ref("power_flow.flatstart: true switches the start projection, the DC seed, the start modes and the ratio profile off for this run (run.log names them)")
   if detected_case_format === :cgmes
     cgmes_cfg = config.cgmes
     imported_cgmes = try
-      import_case(case_path, config; requested_format = :cgmes, name = basename(case_path), phase_callback = phase -> emit_phase(phase))
+      _with_kept_documents(switch_memory) do
+        import_case(case_path, config; requested_format = :cgmes, name = basename(case_path), phase_callback = phase -> emit_phase(phase))
+      end
     catch err
       message = sprint(showerror, err)
       # The typed import error carries the full importFailureAnalysis report
@@ -721,6 +736,7 @@ function _run_sparlectra_api_body(
     # the import entry point resolved the delivery paths, imported the case
     # and took the start-values decision; the branch keeps its artifacts
     cgmes_result = imported_cgmes.provenance["cgmes_result"]
+    state_profiles_import = cgmes_result
     paths = imported_cgmes.provenance["cgmes_paths"]
     boundary_autodetected = imported_cgmes.provenance["cgmes_boundary_autodetected"]::Bool
     sv_bus_count = imported_cgmes.provenance["cgmes_sv_bus_count"]::Int
@@ -775,9 +791,11 @@ function _run_sparlectra_api_body(
           println(io, "  ", m)
         end
         _write_resolved_q_limit_options(io, qlimit_metadata)
-        _capture_run_output(io; live = config.output.console_live) do
-          _run_sparlectra(net = cgmes_result.net, config = cgmes_run_config, performance_profile = api_performance_profile)
+        solved = _capture_run_output(io; live = config.output.console_live) do
+          _with_kept_islands(() -> _run_sparlectra(net = cgmes_result.net, config = cgmes_run_config, performance_profile = api_performance_profile), switch_memory)
         end
+        _write_kept_islands(io, switch_memory)
+        solved
       end
     catch err
       err isa PowerFlowAborted && rethrow()
@@ -908,15 +926,15 @@ function _run_sparlectra_api_body(
     dtf_metadata["compare_for002_outages"] = compare_for002_outages
     operation_callback("dtf_for001_import_summary"; run_id = run_id, _metadata_kwargs(dtf_metadata)...)
     # Rejoin the normal artifact/finalization path with a native Net result.
-  elseif !(detected_case_format in (:matpower, :scf, :scf_series, :powsybl))
+  elseif !(detected_case_format in (:matpower, :scf, :scf_series, :powsybl, :ucte))
     return _api_failure("invalid_case_format", "Unsupported detected case format: $(detected_case_format)"; run_id = run_id, casefile = case_path, config_file = config_path, output_dir = output_path, logfile = logfile, result_file = result_file)
   end
   # This branch opens the whole execution block below; a Sparlectra Case
   # Format file runs the same way (its own reader replaces the MATPOWER
   # parse inside the framework import), so both formats enter here. An SCF
   # time series enters as its base case.
-  if detected_case_format in (:matpower, :scf, :scf_series, :powsybl)
-    emit_phase(detected_case_format === :scf ? "reading_scf_case" : detected_case_format === :scf_series ? "reading_scf_series" : detected_case_format === :powsybl ? "reading_powsybl_case" : "reading_matpower_case")
+  if detected_case_format in (:matpower, :scf, :scf_series, :powsybl, :ucte)
+    emit_phase(detected_case_format === :scf ? "reading_scf_case" : detected_case_format === :scf_series ? "reading_scf_series" : detected_case_format === :powsybl ? "reading_powsybl_case" : detected_case_format === :ucte ? "reading_ucte_case" : "reading_matpower_case")
   try
     open(logfile, "a") do io
       _write_resolved_q_limit_options(io, qlimit_metadata)
@@ -927,13 +945,14 @@ function _run_sparlectra_api_body(
           # produced. Console output of the import stays captured in run.log
           # exactly as before, and the shared performance profile carries the
           # auto-profile records the artifact writer reads below.
-          imported = import_case(case_path, config; performance_profile = api_performance_profile)
+          imported = _with_kept_documents(() -> import_case(case_path, config; performance_profile = api_performance_profile), switch_memory)
           run_start_config[] = imported.config
           _write_flatstart_overrides(io, imported.provenance)
           haskey(imported.provenance, "powsybl_report") && (powsybl_import_report = SparlectraAdapters.format_powsybl_report(imported.provenance["powsybl_report"]))
-          raw_result = run_sparlectra(net = imported.net, config = imported.config, performance_profile = api_performance_profile)
+          raw_result = _with_kept_islands(() -> run_sparlectra(net = imported.net, config = imported.config, performance_profile = api_performance_profile), switch_memory)
         end
       end
+      _write_kept_islands(io, switch_memory)
     end
   catch err
     # the import may have returned before the failure: the file shows the
@@ -1159,6 +1178,19 @@ function _run_sparlectra_api_body(
           println(io, "CGMES export failed: ", cgmes_export_error)
         end
       end
+    end
+  end
+  # Optional CGMES state profiles (SSH, SV) of the solved state, relative to
+  # the delivered models of a CGMES case: only a converged run has a state
+  # worth writing. Recorded like the export, never a run failure.
+  if cgmes_state_profiles
+    if state_profiles_import === nothing
+      merge!(cgmes_export_metadata, _cgmes_state_profiles_skipped(logfile, "not_a_cgmes_case", "the case is not a CGMES delivery"))
+    elseif !(raw_result.final_converged && raw_result.solution_available)
+      merge!(cgmes_export_metadata, _cgmes_state_profiles_skipped(logfile, "not_converged", "the power flow did not converge"))
+    else
+      emit_phase("writing_cgmes_state_profiles")
+      merge!(cgmes_export_metadata, _write_cgmes_state_profiles_artifact(state_profiles_import, raw_result.net, output_path, logfile; config, name = _cgmes_state_profile_stem(case_path), source = "power flow"))
     end
   end
   # Optional MATPOWER export artifact for every format that has no export

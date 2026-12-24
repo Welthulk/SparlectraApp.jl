@@ -479,7 +479,7 @@ button,
   background: #fff;
   border: 1px solid #b7c3d5;
   border-radius: 8px;
-  max-height: 16rem;
+  max-height: 60vh;
   overflow-y: auto;
   box-shadow: 0 8px 24px #24426922;
 }
@@ -489,7 +489,14 @@ button,
   cursor: pointer;
 }
 
-.case-combobox-list li:hover,
+.case-combobox-list li.case-combobox-group {
+  cursor: default;
+  font-weight: 700;
+  color: #244269;
+  border-top: 1px solid #b7c3d5;
+}
+
+.case-combobox-list li:not(.case-combobox-group):hover,
 .case-combobox-list li.active {
   background: #e2e9f2;
 }
@@ -528,6 +535,13 @@ button,
 }
 
 .qlimit-advanced summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+/* Long option blocks (N-1 settings, tap estimation per transformer) start
+   collapsed; their fields post also while closed. */
+.collapsible-options summary {
   cursor: pointer;
   font-weight: 700;
 }

@@ -159,6 +159,8 @@ const WEBUI_OPTION_SPECS = WebUIOptionSpec[
   WebUIOptionSpec("cgmes_import.equivalent_injection_as_source", "cgmes_equivalent_injection_as_source", Bool, :checkbox, false, (), :expert, :adapter, true),
   WebUIOptionSpec("cgmes_import.hvdc_mode", "cgmes_hvdc_mode", String, :select, "injections", CGMES_HVDC_MODE_VALUES, :basic, :adapter, true),
   WebUIOptionSpec("cgmes_import.area_source", "cgmes_area_source", String, :select, "model_authority", CGMES_AREA_SOURCE_VALUES, :expert, :adapter, true),
+  # the switches operated in the line diagram, "mRID=open" or "mRID=closed"
+  WebUIOptionSpec("cgmes_import.switch_positions", "cgmes_switch_positions", String, :text, "", (), :expert, :adapter, true),
   # PowSyBl (IIDM) import: the field names carry the config prefix so the
   # form map and the help registry read the same way as the CGMES keys
   WebUIOptionSpec("powsybl_import.hvdc_mode", "powsybl_import_hvdc_mode", String, :select, "fixed_injection", POWSYBL_HVDC_MODE_VALUES, :basic, :adapter, true),
@@ -176,6 +178,11 @@ const WEBUI_OPTION_SPECS = WebUIOptionSpec[
   WebUIOptionSpec("matpower_import.compare_voltage_reference", "matpower_import_compare_voltage_reference", String, :select, "imported_setpoint", MATPOWER_COMPARE_VOLTAGE_REFERENCE_VALUES, :expert, :adapter, true),
   WebUIOptionSpec("matpower_import.apply_bus_names", "matpower_import_apply_bus_names", Bool, :checkbox, false, (), :expert, :adapter, true),
   WebUIOptionSpec("model.tap_changer_model", "transformer_tap_changer_model", String, :select, "ideal", TRANSFORMER_TAP_CHANGER_MODEL_VALUES, :basic, :adapter, true),
+  # the switches of a case file operated in the line diagram, "12=open",
+  # "12.from=closed"; the counterpart of cgmes_import.switch_positions
+  WebUIOptionSpec("model.switch_positions", "model_switch_positions", String, :text, "", (), :expert, :case, true),
+  # the tap changers held at a step, "12.phase=-3" or "<mRID>=2"
+  WebUIOptionSpec("model.tap_positions", "model_tap_positions", String, :text, "", (), :expert, :case, true),
   # the system frequency, for every case format (Case page, own section);
   # the configuration takes any positive value, the form offers 50 and 60.
   # :expert by the visibility rule above (no workshop sets it, the template
@@ -277,6 +284,7 @@ const WEBUI_OPTION_SPECS = WebUIOptionSpec[
   # render the field (state estimation) reads the same configured value
   WebUIOptionSpec("output.csv_format", "detailed_result_csv_format", String, :select, "auto", ("auto", "technical", "excel_de", "excel_us"), :basic, :session, false),
   WebUIOptionSpec(nothing, "export_cgmes", Bool, :checkbox, false, (), :basic, :case, true),
+  WebUIOptionSpec(nothing, "cgmes_state_profiles", Bool, :checkbox, false, (), :basic, :case, true),
 ]
 
 const _WEBUI_OPTION_BY_FIELD = Dict{String,WebUIOptionSpec}(spec.field => spec for spec in WEBUI_OPTION_SPECS)

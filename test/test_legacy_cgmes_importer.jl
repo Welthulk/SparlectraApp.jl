@@ -57,8 +57,8 @@ function run_legacy_cgmes_importer_tests()
         @test occursin("CGMES start values: sv (auto: delivery carries SvVoltage for", read(joinpath(out, "run.log"), String))
 
         # cgmes_import.start_values selects the start state and wins over a
-        # hostile power_flow.flatstart; both starts land on the SV solution
-        for (mode, hostile_flatstart) in (("flat", "false"), ("sv", "true"))
+        # hostile power_flow.flatstart; every start lands on the SV solution
+        for (mode, hostile_flatstart) in (("flat", "false"), ("dc", "true"), ("sv", "true"))
           out_m = mktempdir()
           cfg_m = joinpath(out_m, "c.yaml")
           write(cfg_m, "config_version: 1\npower_flow:\n  flatstart: " * hostile_flatstart * "\n  tol: 1.0e-10\ncgmes_import:\n  start_values: " * mode * "\n")

@@ -69,9 +69,10 @@ function _webui_casefile_options(application_root::AbstractString)::Vector{Strin
 end
 
 """
-    _webui_bundled_scf_options(application_root) -> Vector{String}
+    _webui_bundled_case_options(application_root) -> Vector{String}
 
-The shipped cases under `data/scf` (every `.scf.json`: the `sp_*` demo
+Every shipped case: the MATPOWER cases under `data/mpower`, the UCTE and DTF
+demo files, the cases under `data/scf` (every `.scf.json`: the `sp_*` demo
 cases, the PST format fixture, and since 0.12.5 the feeder and Q-limit
 example cases), every SCF time series under `data/qsts` (since 0.60.0,
 recognized by its content), the plain power-grid-model files under `data/PGM`
@@ -81,7 +82,7 @@ chooser regardless of the cache directory and staged into the cache on
 first use
 ([`_webui_stage_bundled_case!`](@ref)).
 """
-function _webui_bundled_scf_options(application_root::AbstractString)::Vector{String}
+function _webui_bundled_case_options(application_root::AbstractString)::Vector{String}
   names = String[]
   scf_dir = _webui_data_dir(application_root, "scf")
   isdir(scf_dir) && append!(names, [name for name in readdir(scf_dir) if endswith(lowercase(name), ".scf.json")])
@@ -98,8 +99,17 @@ function _webui_bundled_scf_options(application_root::AbstractString)::Vector{St
   # the PowSyBl demo networks, one IIDM file each
   powsybl_dir = _webui_data_dir(application_root, "powsybl")
   isdir(powsybl_dir) && append!(names, [name for name in readdir(powsybl_dir) if isfile(joinpath(powsybl_dir, name)) && endswith(lowercase(name), ".xiidm")])
-  return sort!(names; by = lowercase)
+  # the MATPOWER cases (not the precompile workloads), the UCTE and the DTF demo
+  for (sub, ending) in (("mpower", ".m"), ("ucte_demo", ".uct"), ("dtf_demo", ".dat"))
+    dir = _webui_data_dir(application_root, sub)
+    isdir(dir) && append!(names, [name for name in readdir(dir) if endswith(lowercase(name), ending) && !startswith(name, "warmup_")])
+  end
+  return sort!(names; by = _webui_case_order)
 end
+
+# order of case names in the chooser: digits compare as numbers, so
+# sp_case14 stands before sp_case118
+_webui_case_order(name::AbstractString)::String = replace(lowercase(name), r"\d+" => d -> lpad(d, 12, '0'))
 
 const _WEBUI_CGMES_DEMO_SUFFIX = "_cgmes.zip"
 _webui_cgmes_demo_zip_name(case::AbstractString)::String = string(case, _WEBUI_CGMES_DEMO_SUFFIX)
@@ -146,7 +156,7 @@ const _WEBUI_SHIPPED_HASHES_FILE = joinpath("data", "shipped_hashes.toml")
 # SparlectraAdapters (data/cgmes_demo, packed as <case>_cgmes.zip). The case
 # lookup, staging, the shipped-copy refresh and the hash list of
 # tools/build_demo_cases.jl in Sparlectra use these folders.
-const _WEBUI_SHIPPED_CASE_DIRS = ["mpower", "scf", "qsts", "PGM", "powsybl"]
+const _WEBUI_SHIPPED_CASE_DIRS = ["mpower", "scf", "qsts", "PGM", "powsybl", "ucte_demo", "dtf_demo"]
 # the directories a shipped file is copied from: the case folders and
 # data/webui with the warmup workloads of the provisioning
 const _WEBUI_SHIPPED_SOURCE_DIRS = vcat(_WEBUI_SHIPPED_CASE_DIRS, ["webui"])
@@ -518,7 +528,7 @@ end
 # exported with "Save case as"/"Export as SCF" travels as three files
 # (case, sidecar, measurements); re-uploading all three together must bring
 # the sidecar along, or the settings the export carried are silently lost.
-_webui_supported_upload_case_extension(name::AbstractString)::Bool = lowercase(splitext(basename(String(name)))[2]) in (".m", ".dat", ".zip", ".csv", ".json", ".yaml", ".xml", ".xiidm")
+_webui_supported_upload_case_extension(name::AbstractString)::Bool = lowercase(splitext(basename(String(name)))[2]) in (".m", ".dat", ".zip", ".csv", ".json", ".yaml", ".xml", ".xiidm", ".uct")
 
 """
     _webui_scf_upload_reason(bytes) -> Union{Nothing,String}
@@ -842,6 +852,8 @@ function _webui_is_user_selectable_case(name::AbstractString)::Bool
   _, extension = splitext(lowered_name)
   # PowSyBl: the IIDM file
   endswith(lowered_name, ".xiidm") && return true
+  # UCTE: the .uct file
+  extension == ".uct" && return true
   endswith(lowered_name, ".sparlectra-webui.yaml") && return false
   # per-case configuration files travel next to their case and are not cases
   endswith(lowered_name, ".config.yaml") && return false
@@ -1097,6 +1109,14 @@ function _webui_locate_case(casefile::AbstractString, case_directory::Union{Noth
   return (nothing, searched)
 end
 
+# the path of a case for the sections of a page: where `_webui_locate_case`
+# finds it (a shipped case is read in place), else its place in the case folder
+function _webui_case_path(case::AbstractString, case_directory::Union{Nothing,AbstractString})::String
+  name = String(case)
+  isabspath(name) && return name
+  return something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+end
+
 # The message of a case that is in none of the places searched.
 _webui_case_not_found_message(casefile::AbstractString, searched::AbstractVector{<:AbstractString})::String =
   isempty(searched) ? "Case not found: $(casefile)" : "Case not found: $(casefile) (searched: $(join(searched, ", ")))"
@@ -1240,9 +1260,10 @@ end
 function _webui_normalize_case_profile_form_value(field::AbstractString, value)
   value === nothing && return nothing
   value === missing && return nothing
-  # the PowSyBl slack list is a YAML list in the configuration and one
-  # semicolon-separated text in the form (the reader takes both spellings)
-  if String(field) == "powsybl_import_slack_ids" && value isa AbstractVector
+  # the PowSyBl slack list and the switch positions are YAML lists in
+  # the configuration and one semicolon-separated text in the form (the
+  # reader takes both spellings)
+  if String(field) in ("powsybl_import_slack_ids", "cgmes_switch_positions", "model_switch_positions", "model_tap_positions") && value isa AbstractVector
     return join((strip(string(v)) for v in value), "; ")
   end
   type = get(_WEBUI_CASE_PROFILE_FIELD_TYPES, String(field), String)
@@ -1342,7 +1363,7 @@ function _webui_case_config_field_values(casefile::AbstractString, case_director
   name = strip(String(casefile))
   isempty(name) && return values
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   (isfile(path) || isdir(path)) || return values
   merged = Dict{String,Any}()
   if lowercase(splitext(path)[2]) == ".json" && isfile(path)
@@ -1478,7 +1499,7 @@ no table, and the run stops with the same named error as an API run
 instead of replacing the stored value with empty cells.
 """
 function _webui_sigma_level_table(case_path::AbstractString, case_directory, config_file::AbstractString)
-  path = isabspath(String(case_path)) ? String(case_path) : (case_directory === nothing ? String(case_path) : joinpath(String(case_directory), String(case_path)))
+  path = _webui_case_path(case_path, case_directory)
   vns, err = _webui_case_voltage_levels(path, config_file)
   configured = SESigmaLevel[]
   editable = true
@@ -1577,7 +1598,7 @@ cannot be read, `editable` is false and `error` names the reason; the page
 then posts no table.
 """
 function _webui_tap_exclusion_table(case_path::AbstractString, case_directory, config_file::AbstractString)
-  path = isabspath(String(case_path)) ? String(case_path) : (case_directory === nothing ? String(case_path) : joinpath(String(case_directory), String(case_path)))
+  path = _webui_case_path(case_path, case_directory)
   _, err, _, trafos = _webui_case_import_facts(path, config_file)
   te = TapEstimationConfig()
   editable = true
@@ -1646,7 +1667,7 @@ function _webui_case_source_file(casefile::AbstractString, case_directory; appli
   name = String(strip(String(casefile)))
   isempty(name) && return nothing
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   if !isfile(path) && !isabspath(name) && !occursin('/', name) && !occursin('\\', name)
     bundled = _webui_bundled_case_source(application_root, name)
     bundled === nothing || (path = bundled)
@@ -1736,7 +1757,7 @@ function _webui_case_config_dropped_keys(casefile::AbstractString, case_director
   name = strip(String(casefile))
   isempty(name) && return String[]
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   (lowercase(splitext(path)[2]) == ".json" && isfile(path)) || return String[]
   dropped = String[]
   try
@@ -1761,7 +1782,7 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
   name = strip(String(casefile))
   isempty(name) && return values
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   cfg_path = try
     case_config_path(path)
   catch err
@@ -1801,7 +1822,7 @@ function _webui_case_form_defaults(casefile::AbstractString, case_directory)::Di
     fmt = lowercase(strip(String(raw_format)))
     # scf and pgm name the same reader; both are accepted so the choice
     # made in the form survives the save (see _normalize_case_format)
-    if fmt in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl")
+    if fmt in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl", "ucte")
       conflict = _webui_case_format_conflict(path, fmt)
       if conflict === nothing
         values["case_format"] = fmt
@@ -1844,7 +1865,7 @@ function _webui_case_has_config_file(casefile::AbstractString, case_directory)::
   name = strip(String(casefile))
   isempty(name) && return false
   # the user's case folder, the scratch space, then the shipped cases
-  path = isabspath(name) ? name : something(first(_webui_locate_case(name, case_directory)), case_directory === nothing ? name : joinpath(String(case_directory), name))
+  path = _webui_case_path(name, case_directory)
   (isfile(path) || isdir(path)) || return false
   return isfile(case_config_path(path))
 end
@@ -2160,6 +2181,7 @@ function _webui_case_format_hint(casefile::AbstractString; case_directory::Union
   ext == ".dat" && return :dtf_for001
   # PowSyBl before the CGMES rule: a .powsybl bundle is a directory too
   ext in (".powsybl", ".xiidm") && return :powsybl
+  ext == ".uct" && return :ucte
   (ext in (".zip", ".xml") || (isempty(ext) && isdir(value))) && return :cgmes
   return :auto
 end
@@ -2442,6 +2464,7 @@ function powerflow_webui_request(form::AbstractDict; default_output_root::Abstra
     "screening_margin_pct" => (v = strip(String(something(_webui_form_value(form, "screening_margin_pct", ""), ""))); isempty(v) ? nothing : _webui_parse_form_value(v, Float64, "screening_margin_pct")),
     "detailed_result_csv" => request_options["detailed_result_csv"],
     "export_cgmes" => request_options["export_cgmes"],
+    "cgmes_state_profiles" => request_options["cgmes_state_profiles"],
     # state estimation (SE phase 5): its own run kind plus the SE-started
     # chain reference; all read as plain request keys like contingency_kind
     "se_mode" => _webui_parse_form_value(_webui_form_value(form, "se_mode", "false"), Bool, "se_mode"),

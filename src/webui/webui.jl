@@ -969,11 +969,18 @@ end
                             output_root=nothing,
                             config_file=DEFAULT_SPARLECTRA_CONFIG_PATH,
                             open_browser=false,
-                            shutdown_on_browser_close=false) -> Union{Nothing,SparlectraWebUIServer}
+                            shutdown_on_browser_close=false,
+                            warmup=true) -> Union{Nothing,SparlectraWebUIServer}
 
 Start the PowerFlow interface and load its persistent run registry before
 accepting requests. The returned handle can be stopped with
 `close(server)` or the browser's **Stop Web UI** button.
+
+With `warmup` (default) a tiny CGMES power flow and state estimation run
+in the background right after the start, so the first run of the user
+does not compile the import, solver and writer paths; a run started
+meanwhile waits for it (phase `warming_up`). Nothing of it lands in the
+run history.
 
 Without `remote` the server listens on a loopback host (`host`, default
 `127.0.0.1`) and `port` (default 8080). `remote = true` starts the remote
@@ -997,7 +1004,7 @@ not loopback outside the direct mode and an invalid port. Browser-process
 lifetime is not used for automatic shutdown by default because common browsers
 may return a short-lived launcher process instead of a reliably owned window.
 """
-function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing, port::Union{Nothing,Integer} = nothing, remote::Bool = false, output_root::Union{Nothing,AbstractString} = nothing, config_file::Union{Nothing,AbstractString} = nothing, open_browser::Bool = false, shutdown_on_browser_close::Bool = false, auto_shutdown_on_browser_close::Union{Nothing,Bool} = nothing, browser_heartbeat_timeout_seconds::Real = 15.0, _test_runner = start_powerflow_run, _lifecycle_io::IO = stdout, _browser_opener = _webui_open_browser, _refresh_shipped_cases::Bool = true)::Union{Nothing,SparlectraWebUIServer}
+function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing, port::Union{Nothing,Integer} = nothing, remote::Bool = false, output_root::Union{Nothing,AbstractString} = nothing, config_file::Union{Nothing,AbstractString} = nothing, open_browser::Bool = false, shutdown_on_browser_close::Bool = false, auto_shutdown_on_browser_close::Union{Nothing,Bool} = nothing, browser_heartbeat_timeout_seconds::Real = 15.0, _test_runner = start_powerflow_run, _lifecycle_io::IO = stdout, _browser_opener = _webui_open_browser, _refresh_shipped_cases::Bool = true, warmup::Bool = true)::Union{Nothing,SparlectraWebUIServer}
   # a local start is checked before anything is provisioned; the remote
   # modes need the configuration file and are checked after provisioning
   if !remote
@@ -1139,6 +1146,9 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
       end
     end
   end
+  # a switch operated on a line diagram is computed from what the previous
+  # run of the case left in memory (api/switch_memory.jl)
+  _SWITCH_MEMORY_ON[] = true
   effective_shutdown_on_browser_close = !remote && (auto_shutdown_on_browser_close === nothing ? shutdown_on_browser_close : Bool(auto_shutdown_on_browser_close))
   runtime = _SparlectraWebUIRuntime(listener, paths.case_directory, paths.config_file, paths.operation_log, config_error, _test_runner, effective_shutdown_on_browser_close, false, 0.0, 0, nothing, _lifecycle_io, ReentrantLock(), connection)
   task = @async begin
@@ -1206,6 +1216,17 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   server = SparlectraWebUIServer(listener, task, url, runtime, browser_monitor_task)
   record_webui_operation!(paths.operation_log, "webui_started"; route = "/powerflow", method = "START", status = "started", user_action = false, output_root = root, config_file = paths.config_file, case_cache_dir = paths.case_directory, operation_log = paths.operation_log, mode = string(connection.mode), host = host_string, port = Int(port))
   _webui_lifecycle_println(runtime, "Sparlectra Web UI is available at ", url)
+  # the warm-up run compiles the run paths before the first run of the
+  # user, which waits for it (see _start_run_warmup!); with the user's
+  # configuration file, so the same solver paths are compiled, and with
+  # the shipped one when that file does not load
+  if warmup
+    _webui_lifecycle_println(runtime, "Warm-up run started in the background (a tiny CGMES case); a run started meanwhile waits for it.")
+    _start_run_warmup!(config_error === nothing ? paths.config_file : DEFAULT_SPARLECTRA_CONFIG_PATH; log = (event; fields...) -> begin
+      record_webui_operation!(paths.operation_log, event; route = "/powerflow", method = "START", user_action = false, fields...)
+      _webui_lifecycle_println(runtime, event == "run_warmup_completed" ? "Warm-up run finished in $(fields[:seconds]) s." : "Warm-up run failed: $(fields[:message])")
+    end)
+  end
   for line in _webui_connection_lines(connection)
     _webui_lifecycle_println(runtime, line)
   end

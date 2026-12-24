@@ -102,7 +102,7 @@ function run_powsybl_importer_tests()
     # selector and staged into the case directory; a table bundle is a
     # test reference and not offered
     root = pkgdir(Sparlectra)
-    offered = SparlectraApp._webui_bundled_scf_options(root)
+    offered = SparlectraApp._webui_bundled_case_options(root)
     @test "ieee14.xiidm" in offered && "four_substations.xiidm" in offered && "micro_grid_be.xiidm" in offered && "ieee14_sc.xiidm" in offered
     @test !any(endswith(".powsybl"), offered)
     @test !SparlectraApp._webui_is_user_selectable_case("ieee14.powsybl")

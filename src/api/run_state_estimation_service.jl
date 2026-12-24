@@ -25,7 +25,7 @@ solves exactly like the power-flow service).
 function _se_import_case(case_path::AbstractString, config; requested_format::Symbol = :auto)::ImportedCase
   format = detect_case_format(String(case_path); requested = requested_format)
   # format policy stays here (the wording is this service's contract)
-  format in (:scf, :matpower, :cgmes, :dtf_for001, :powsybl) || throw(ArgumentError("State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF or PowSyBl case; got format $(format)."))
+  format in (:scf, :matpower, :cgmes, :dtf_for001, :powsybl, :ucte) || throw(ArgumentError("State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF, PowSyBl or UCTE case; got format $(format)."))
   return import_case(String(case_path), config; requested_format = requested_format, run_kind = :state_estimation)
 end
 
@@ -351,7 +351,7 @@ function _se_service_import(case_path, config, run_id, config_file, output_dir, 
   # named separately: "unknown" alone would leave the caller guessing; the
   # detector's own message names the way out (the format to pass, or auto)
   format === :unknown && return nothing, format, _api_failure("se_unsupported_format", string("The case format could not be determined. ", reason), run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
-  format in (:matpower, :cgmes, :scf, :dtf_for001, :powsybl) || return nothing, format, _api_failure("se_unsupported_format", "State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF or PowSyBl case; got format $(format).", run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
+  format in (:matpower, :cgmes, :scf, :dtf_for001, :powsybl, :ucte) || return nothing, format, _api_failure("se_unsupported_format", "State estimation needs a MATPOWER, CGMES, Sparlectra Case Format, DTF, PowSyBl or UCTE case; got format $(format).", run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
   imported = try
     _se_import_case(case_path, config; requested_format = requested_format)
   catch err
@@ -1455,12 +1455,14 @@ function _run_state_estimation_service(
   # the set of a measurement table with several timestamps to estimate
   # (request key se_timestamp); `nothing` estimates the first set
   timestamp::Union{Nothing,String} = nothing,
+  # write the estimated state as CGMES state profiles (SSH, SV) of a CGMES case
+  cgmes_state_profiles::Bool = false,
 )::SparlectraApiResult
   # the callback and the overrides arrive in a different type from every call
   # site; behind `_SeRunOptions` the 700-line body below has one
   # specialization (the same arrangement as `_run_sparlectra_api`)
   options = _SeRunOptions(max_iter, tol, jac_eps, flatstart, robust, max_eliminations, report_correlation, k_eliminate, robust_mode, robust_k1,
-    robust_k2, k_suppress, suppression_sigma, phase_callback, config_overrides, tap_staged_start, timestamp)
+    robust_k2, k_suppress, suppression_sigma, phase_callback, config_overrides, tap_staged_start, timestamp, cgmes_state_profiles)
   return _run_state_estimation_service_body(String(case_path), String(config_file), String(output_dir), run_id, String(measurement_file),
     update_shunts, case_format, options)
 end
@@ -1486,6 +1488,7 @@ struct _SeRunOptions
   config_overrides::Any
   tap_staged_start::Bool
   timestamp::Union{Nothing,String}
+  cgmes_state_profiles::Bool
 end
 
 function _run_state_estimation_service_body(
@@ -2301,6 +2304,20 @@ function _run_state_estimation_service_body(
   # values of the diagram come from se_state.csv
   calcNetLosses!(net)
   _write_estimated_branch_flows_csv(String(output_dir), net; format = String(config.output.csv_format), config)
+  # optional CGMES state profiles (SSH, SV) of the estimated state; an
+  # estimate of the observable islands one by one leaves buses without a
+  # voltage, and an SV needs one per node
+  if options.cgmes_state_profiles
+    state_import = get(imported.provenance, "cgmes_result", nothing)
+    if state_import === nothing
+      merge!(base_metadata, _cgmes_state_profiles_skipped(logfile, "not_a_cgmes_case", "the case is not a CGMES delivery"))
+    elseif any(nd -> !isfinite(something(nd._vm_pu, 1.0)) || !isfinite(something(nd._va_deg, 0.0)), net.nodeVec)
+      merge!(base_metadata, _cgmes_state_profiles_skipped(logfile, "partial_estimate", "the estimate leaves buses without a voltage (observable islands one by one)"))
+    else
+      se_phase("writing_cgmes_state_profiles")
+      merge!(base_metadata, _write_cgmes_state_profiles_artifact(state_import, net, String(output_dir), logfile; config, name = _cgmes_state_profile_stem(case_path), source = "state estimation"))
+    end
+  end
   ma_out = nothing
   if run_cfg.state_estimation.multi_area.mode === :two_level
     se_phase("multi_area")

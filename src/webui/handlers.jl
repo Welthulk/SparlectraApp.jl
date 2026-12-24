@@ -366,6 +366,8 @@ function handle_powerflow_case_import(form::AbstractDict; output_root::AbstractS
         end
       elseif ext == ".yaml"
         "case_config"
+      elseif ext == ".uct"
+        "ucte_case"
       else
         "matpower_case"
       end
@@ -1851,7 +1853,7 @@ function handle_settings_save(form::AbstractDict; output_root::AbstractString = 
   case_format_raw = lowercase(strip(String(something(_webui_form_value(form, "case_format", ""), ""))))
   # scf and pgm name the same reader; both are accepted so the choice made
   # in the form survives the save (see _normalize_case_format)
-  case_format_raw in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl") && (form_updates["case_format"] = case_format_raw)
+  case_format_raw in ("auto", "matpower", "dtf_for001", "cgmes", "scf", "pgm", "powsybl", "ucte") && (form_updates["case_format"] = case_format_raw)
   # the SE section's save carries the measurement-set choice (a file name,
   # no option spec of its own): kept in the form block so the section arms
   # that set again on the next load (it was never stored)
@@ -1967,6 +1969,16 @@ end
 
 """Run a PowerFlow request through the Web UI form-to-service boundary."""
 function handle_powerflow_run(form::AbstractDict; default_output_root::AbstractString = default_webui_output_root(), application_root::AbstractString = _webui_application_root(), case_directory::Union{Nothing,AbstractString} = nothing, runner = start_powerflow_run, operation_log::AbstractString = default_output_root)::Dict{String,Any}
+  request, effective_case_directory = _webui_run_request(form; default_output_root, application_root, case_directory, operation_log)
+  event_callback = (event; fields...) -> record_webui_operation!(operation_log, event; route = "/powerflow/run", method = "POST", user_action = false, fields...)
+  return start_webui_powerflow_run(request; case_directory = effective_case_directory, runner, event_callback)
+end
+
+# The service request of a run form and the case folder the service
+# resolves a bare case name in; shared by the run button and the repeat
+# for the CGMES state profiles. Throws the ArgumentError of
+# powerflow_webui_request on an invalid form value.
+function _webui_run_request(form::AbstractDict; default_output_root::AbstractString, application_root::AbstractString, case_directory::Union{Nothing,AbstractString}, operation_log::AbstractString)
   request = powerflow_webui_request(form; default_output_root = default_output_root, case_directory = case_directory, operation_log = operation_log)
   requested_case = String(request["casefile"])
   if !isabspath(requested_case) && !occursin('/', requested_case) && !occursin('\\', requested_case)
@@ -1981,9 +1993,7 @@ function handle_powerflow_run(form::AbstractDict; default_output_root::AbstractS
   # the service resolves (and downloads) a bare name in this folder: the
   # caller's case folder or the user case folder below the output root,
   # never the read-only data/mpower of the package
-  effective_case_directory = _webui_case_directory(; case_directory, application_root, output_root = default_output_root)
-  event_callback = (event; fields...) -> record_webui_operation!(operation_log, event; route = "/powerflow/run", method = "POST", user_action = false, fields...)
-  return start_webui_powerflow_run(request; case_directory = effective_case_directory, runner, event_callback)
+  return request, _webui_case_directory(; case_directory, application_root, output_root = default_output_root)
 end
 
 
@@ -3336,6 +3346,84 @@ function handle_se_topology_hypotheses(form::AbstractDict; output_root::Abstract
   record_webui_operation!(operation_log, "se_topology_hypotheses"; route = "/stateestimation/topology-hypotheses", method = "POST", user_action = true, run_id = run_id)
   sup = count(r -> r.verdict == :hypothesis_supported, rep.recommendations)
   return back(string("topology hypothesis test finished: ", rep.n_candidates, " candidate(s), ", sup, " supported", rep.ambiguous ? " (ambiguous, ranked by J)" : "", "; table below"))
+end
+
+# largest |dVm| (pu) and |dVa| (deg) between two se_state.csv over the buses
+# both estimated; nothing when either file has no estimated bus
+function _webui_se_state_deviation(a::AbstractString, b::AbstractString)
+  num(s) = tryparse(Float64, replace(String(s), ',' => '.'))
+  state(path) = Dict(get(r, "bus", "") => (num(get(r, "vm_pu", "")), num(get(r, "va_deg", ""))) for r in _webui_se_csv_rows(path) if get(r, "estimated", "true") == "true")
+  sa, sb = state(a), state(b)
+  dvm, dva, n = 0.0, 0.0, 0
+  for (bus, (vm, va)) in sa
+    other = get(sb, bus, nothing)
+    (other === nothing || vm === nothing || va === nothing || other[1] === nothing || other[2] === nothing) && continue
+    dvm = max(dvm, abs(vm - other[1]))
+    dva = max(dva, abs(va - other[2]))
+    n += 1
+  end
+  return n == 0 ? nothing : (dvm = dvm, dva = dva, buses = n)
+end
+
+"""
+    handle_cgmes_state_profiles(run_id; output_root, application_root, case_directory, operation_log) -> SparlectraWebUIResponse
+
+POST /powerflow/result/<run_id>/cgmes-state-profiles: the CGMES state
+profiles (SSH, SV) of a finished power flow or state estimation of a CGMES
+case, asked for from the history. A run keeps no state, so the run is
+repeated with its recorded settings (and the measurement set it named) and
+the ZIP goes into the folder of the run; run.log gets one line that names
+the repeat and compares it with the run (iterations, for a state estimation
+the largest voltage difference). Synchronous like the hypothesis test;
+refused while a run is active or the case is busy.
+"""
+function handle_cgmes_state_profiles(run_id::AbstractString; output_root::AbstractString, application_root::AbstractString = _webui_application_root(), case_directory = nothing, operation_log::AbstractString = output_root)
+  run_id = basename(String(run_id))
+  back(msg) = _webui_redirect("/powerflow/result/$(_webui_urlencode(run_id))?message=$(_webui_urlencode(msg))")
+  _safe_powerflow_run_id(run_id) || return _webui_html(render_webui_error(400, "Unsafe run id."); status = 400)
+  result = get_powerflow_result(run_id)
+  _webui_cgmes_state_profiles_eligible(result) || return back("CGMES state profiles need a successful power flow or state estimation of a CGMES case")
+  outdir = String(get(result, "output_dir", ""))
+  isdir(outdir) || return back("the folder of this run is not available any more")
+  se = string(something(get(get(result, "metadata", Dict{String,Any}()), "run_mode", ""), "")) == "se"
+  form = Dict{String,Any}(k => v for (k, v) in _webui_run_repeat_fields(result))
+  request, effective_case_directory = try
+    _webui_run_request(form; default_output_root = output_root, application_root, case_directory, operation_log)
+  catch err
+    # a recorded value the current form parser refuses (ArgumentError)
+    err isa ArgumentError || rethrow()
+    return back("CGMES state profiles: the settings of this run do not repeat: $(err.msg)")
+  end
+  casefile = String(request["casefile"])
+  busy = _webui_case_busy(casefile)
+  busy === nothing || return back("case $(basename(casefile)) is busy ($(busy)); wait for it to finish")
+  _webui_active_job(; states = _POWERFLOW_WEBUI_BLOCKING_STATES) === nothing || return back("a run is active; wait for it to finish before writing the CGMES state profiles")
+  _webui_case_claim!(casefile, "writing CGMES state profiles") || return back("case $(basename(casefile)) is busy; wait for it to finish")
+  deviation = nothing
+  t0 = time_ns()
+  rep = try
+    _repeat_run_for_cgmes_state_profiles(request, outdir; case_directory = effective_case_directory,
+      inspect = out -> se && (deviation = _webui_se_state_deviation(joinpath(outdir, "se_state.csv"), joinpath(String(get(out, "output_dir", "")), "se_state.csv"))))
+  finally
+    _webui_case_release!(casefile)
+  end
+  elapsed = round((time_ns() - t0) / 1e9; digits = 1)
+  kind = se ? "state estimation" : "power flow"
+  if rep["status"] != "completed"
+    record_webui_operation!(operation_log, "cgmes_state_profiles_failed"; route = "/powerflow/result/$(run_id)/cgmes-state-profiles", method = "POST", user_action = true, run_id = run_id, status = String(rep["status"]), message = String(rep["message"]))
+    return back("CGMES state profiles not written, $(rep["message"])")
+  end
+  iters_run = _run_result_iterations(result)
+  iters_rep = rep["iterations"]
+  comparison = string("iterations ", something(iters_rep, "-"), " (run ", something(iters_run, "-"), ")",
+                      deviation === nothing ? "" : string(", largest difference to the run ", round(deviation.dvm; sigdigits = 3), " pu and ", round(deviation.dva; sigdigits = 3), " deg over ", deviation.buses, " buses"))
+  open(joinpath(outdir, "run.log"), "a") do io
+    println(io, "CGMES state profiles: ", CGMES_STATE_PROFILES_NAME, " (", rep["profiles"], ") written afterwards from the history, by repeating the ", kind, " with the settings of this run in ", elapsed, " s; ", comparison)
+    isempty(rep["notices"]) || println(io, "  notices: ", rep["notices"])
+  end
+  record_webui_operation!(operation_log, "cgmes_state_profiles_written"; route = "/powerflow/result/$(run_id)/cgmes-state-profiles", method = "POST", user_action = true, run_id = run_id)
+  differs = iters_run !== nothing && iters_rep !== nothing && iters_run != iters_rep
+  return back(string("CGMES state profiles written (", rep["profiles"], ") from the repeated ", kind, "; ", comparison, differs ? ". The repeat took another number of iterations than the run: the case, its settings or the program changed since." : ""))
 end
 
 # A synchronous long action (measurement generation, adding noise) marks

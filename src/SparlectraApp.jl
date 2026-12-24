@@ -56,8 +56,10 @@ app_version()::VersionNumber = something(pkgversion(@__MODULE__), v"0.0.0")
 # imported by name so that the boundary stays visible: a name missing here
 # fails at load time, never at the first click.
 import Sparlectra:
+  # documents and solved islands kept between two runs of a case (api/switch_memory.jl)
+  DocumentCache, IslandMemory, with_document_cache, with_island_memory,
   # the typed readers of a configuration section (the webui section of this package)
-  _as_bool_cfg, _as_int_cfg, _as_optional_int_cfg, _as_string_cfg, _as_symbol_cfg, _merged_section, _raw_get,
+  _as_bool_cfg, _as_int_cfg, _as_optional_int_cfg, _as_string_cfg, _as_symbol_cfg, _merged_section, _raw_get, _config_id_list,
   _validate_allowed_symbol, _validate_nonnegative, _validate_positive,
   _flatten_config_values!, _qlimit_solver_kwargs, _sigma_table_type, qlimit_pv_to_pq_event_count, EnergyConsumer, ExternalNetworkInjection,
   IaMeas, ImagMeas, Isolated, LinearShuntCompensator, Load, PQ,
@@ -87,7 +89,7 @@ import Sparlectra:
   _residual_diagnostics, _resolve_detailed_csv_format, _run_sparlectra, _sc_source_data_state, _sc_status_line, _scf_case_frequency,
   _scf_measurement_provenance, _scf_series_read_entries, _scf_source_reference, _se_config_with, _shunt_controllers, _parse_sigma_by_voltage_level,
   _sigma_level_key, _apply_sigma_levels_to_generated, _round_measurement_to_resolution, _sigma_level_summary, _sigma_max, _solver_elapsed_from_profile,
-  _sparlectra_config_with, _struct_with, _tap_apply_position!, _tap_config_off, tap_controllers, _tap_deviation_changer,
+  _sparlectra_config_with, _struct_with, _tap_apply_position!, _tap_config_off, tap_controllers, find_trafo_branch, tap_changer_positions, _tap_deviation_changer,
   _tap_exclusion_map, _tap_exclusions, _tap_fixed_position, _tap_release_mode, tap_s_from_branch, _tap_scale,
   _tap_stamp_end_steps!, _tap_voltage_target_by_bus, _transformer_mrids, _weak_at_estimate, _write_auto_mode_decision_log, _write_namedtuple_csv,
   _yaml_dict_text, _yaml_key_text, _zero_injection_constraint, auto_pf_record, case_config_path, control_status,
@@ -108,6 +110,9 @@ include("api/serialization.jl")
 include("api/artifacts.jl")
 include("api/run_metadata.jl")
 include("api/cgmes_import_report.jl")
+include("api/cgmes_state_profiles.jl")
+include("api/run_warmup.jl")
+include("api/switch_memory.jl")
 include("api/run_api.jl")
 include("api/powerflow_service.jl")
 include("api/run_short_circuit_service.jl")

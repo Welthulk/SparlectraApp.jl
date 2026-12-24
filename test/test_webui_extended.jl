@@ -162,7 +162,7 @@ function run_webui_extended_tests()
   @testset "Local PowerFlow Web UI" begin (function ()
     @test isdefined(SparlectraApp, :start_sparlectra_webui)
     @test isdefined(SparlectraApp, :default_webui_output_root)
-    @test_throws ArgumentError start_sparlectra_webui(host = "0.0.0.0")
+    @test_throws ArgumentError start_sparlectra_webui(warmup = false, host = "0.0.0.0")
     let
       busy_listener = listen(ip"127.0.0.1", UInt16(0))
       busy_port = Int(getsockname(busy_listener)[2])
@@ -171,7 +171,7 @@ function run_webui_extended_tests()
         err = nothing
         try
           redirect_stderr(devnull) do
-            start_sparlectra_webui(port = busy_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = eaddrinuse_io)
+            start_sparlectra_webui(warmup = false, port = busy_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = eaddrinuse_io)
           end
         catch caught
           err = caught
@@ -193,10 +193,10 @@ function run_webui_extended_tests()
       running_port = Int(getsockname(port_probe)[2])
       close(port_probe)
       running_io = IOBuffer()
-      running = start_sparlectra_webui(port = running_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = running_io)
+      running = start_sparlectra_webui(warmup = false, port = running_port, output_root = joinpath(mktempdir(), "runs"), _lifecycle_io = running_io)
       try
         opened_url = Ref("")
-        second = start_sparlectra_webui(
+        second = start_sparlectra_webui(warmup = false,
           port = running_port,
           output_root = joinpath(mktempdir(), "runs"),
           open_browser = true,
@@ -922,7 +922,7 @@ form:
         end
         # .json is a Sparlectra Case Format case (#342); the import validates
         # the content before storing, so a foreign .json is refused by name
-        @test occursin("type=\"file\" name=\"casefiles\" accept=\".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM\" multiple", selection_html)
+        @test occursin("type=\"file\" name=\"casefiles\" accept=\".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM,.uct,.UCT\" multiple", selection_html)
         @test occursin("<input type=\"hidden\" name=\"config_file\" value=\"$(secondary_config)\">", selection_html)
         @test !occursin("name=\"for002_reference_file\"", selection_html)
         # the run page submits the SAME selected case and configuration as
@@ -1091,6 +1091,23 @@ form:
         missing_run = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "not_there.xiidm", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_missing")); case_directory = case_directory)
         @test missing_run["status"] == "failed"
         @test occursin("Case file not found: not_there.xiidm", missing_run["message"])
+        # a UCTE file (.uct) is a case file as well: the upload stores it,
+        # the chooser offers it, the case runs by its bare name with the
+        # format detected, and a name that is not there is a plain not-found
+        uct_source = joinpath(pkgdir(SparlectraAdapters), "data", "ucte_demo", "sp_ucte8.uct")
+        uct_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/import-cases", Dict("casefiles" => [SparlectraApp.WebUICaseUpload("sp_ucte8.uct", read(uct_source))]); output_root, runtime)
+        @test uct_response.status == 303
+        @test isfile(joinpath(case_directory, "sp_ucte8.uct"))
+        @test occursin("data-case-option=\"sp_ucte8.uct\"", String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case"; output_root, runtime).body))
+        @test SparlectraApp._webui_case_format_hint("sp_ucte8.uct"; case_directory = case_directory) == :ucte
+        uct_run = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "sp_ucte8.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_uct")); case_directory = case_directory)
+        end
+        @test uct_run["status"] == "succeeded"
+        @test uct_run["converged"] === true
+        missing_uct = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "not_there.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_missing_uct")); case_directory = case_directory)
+        @test missing_uct["status"] == "failed"
+        @test occursin("Case file not found: not_there.uct", missing_uct["message"])
         # (the runtime of this test set names a configuration file that does
         # not exist; the generator needs a real one)
         iidm_runtime = SparlectraApp._SparlectraWebUIRuntime(nothing, case_directory, Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, SparlectraApp.webui_operation_log_path(output_root), nothing, SparlectraApp.start_powerflow_run, false, false, time(), 0, nothing, IOBuffer(), ReentrantLock(), SparlectraApp._WebUIConnection())
@@ -1227,6 +1244,21 @@ form:
           SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "ieee14.xiidm", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_iidm_se"), "se_mode" => true, "measurement_file" => iidm_set); case_directory = case_directory)
         end
         @test iidm_se["status"] == "succeeded"
+        # the UCTE file takes the same run kinds: measurements generated
+        # from its power flow are estimated back (noise-free, so J stays at
+        # zero), and the N-1 sweep covers its seven branches in service
+        uct_kind(tag, extra) = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(merge(Dict{String,Any}("casefile" => "sp_ucte8.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_uct_" * tag)), extra); case_directory = case_directory)
+        end
+        uct_gen = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "sp_ucte8.uct", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH); output_root, runtime = iidm_runtime)
+        uct_set = SparlectraApp._webui_urldecode(String(match(r"measurement_file=([^&#]+)", Dict(uct_gen.headers)["Location"]).captures[1]))
+        uct_se = uct_kind("se", Dict{String,Any}("se_mode" => true, "measurement_file" => uct_set))
+        @test uct_se["status"] == "succeeded"
+        @test uct_se["metadata"]["se_converged"] === true
+        @test uct_se["metadata"]["se_dof"] > 0
+        uct_n1 = uct_kind("n1", Dict{String,Any}("contingency_mode" => true))
+        @test uct_n1["status"] == "succeeded"
+        @test (uct_n1["metadata"]["contingency_cases"], uct_n1["metadata"]["contingency_converged"]) == (7, 7)
 
         # An incomplete CGMES delivery triggers the upload-time import
         # analysis: the message names the missing declared dependency and the
@@ -1303,6 +1335,121 @@ form:
         log_text = read(SparlectraApp.webui_operation_log_path(output_root), String)
         @test occursin("case_import_completed", log_text)
         @test !occursin("powerflow_run_started", log_text)
+      end
+    end)() end
+
+    # the warm-up of a Web UI start: a run started while it works waits for
+    # it (phase warming_up), and nothing of it stays in the run registry
+    @testset "warm-up run before the first run" begin (function ()
+      mktempdir() do tmpdir
+        events = Tuple{String,Dict{Symbol,Any}}[]
+        n_runs = length(SparlectraApp._POWERFLOW_SERVICE_RUNS)
+        task = SparlectraApp._start_run_warmup!(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; log = (event; fields...) -> push!(events, (event, Dict{Symbol,Any}(fields))))
+        phases = String[]
+        run = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs"), "phase_callback" => p -> push!(phases, String(p))))
+        end
+        @test istaskdone(task)
+        @test first(phases) == "warming_up"
+        @test run["status"] == "succeeded"
+        @test only(events)[1] == "run_warmup_completed"
+        # only the run of the test is registered
+        @test length(SparlectraApp._POWERFLOW_SERVICE_RUNS) == n_runs + 1
+        # a later run does not wait any more
+        empty!(phases)
+        redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs"), "phase_callback" => p -> push!(phases, String(p))))
+        end
+        @test !("warming_up" in phases)
+      end
+    end)() end
+
+    # CGMES state profiles (SSH, SV) of a solved run: written by the run
+    # (option cgmes_state_profiles) or afterwards from the history (the run
+    # repeated with its recorded settings), for a power flow and a state
+    # estimation of a CGMES case
+    @testset "CGMES state profiles from a run and from the history" begin (function ()
+      mktempdir() do tmpdir
+        case_directory = joinpath(tmpdir, "cases")
+        output_root = joinpath(tmpdir, "runs")
+        mkpath(case_directory)
+        cfg = Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH
+        delivery = cgmes_fixture_dir("sp_case14")
+        pack(path, files) = open(path, "w") do io
+          ZipArchives.ZipWriter(io) do w
+            for (name, bytes) in files
+              ZipArchives.zip_newfile(w, name)
+              write(w, bytes)
+            end
+          end
+        end
+        pack(joinpath(case_directory, "sp_case14.zip"), [f => read(joinpath(delivery, f)) for f in readdir(delivery)])
+        runtime = SparlectraApp._SparlectraWebUIRuntime(nothing, case_directory, cfg, SparlectraApp.webui_operation_log_path(output_root), nothing, SparlectraApp.start_powerflow_run, false, false, time(), 0, nothing, IOBuffer(), ReentrantLock(), SparlectraApp._WebUIConnection())
+        function job(form)
+          r = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/run", merge(Dict{String,Any}("casefile" => "sp_case14.zip", "config_file" => cfg), form); output_root, runtime)
+          rid = String(match(r"/powerflow/result/([^?/]+)", Dict(r.headers)["Location"]).captures[1])
+          wait(SparlectraApp._POWERFLOW_WEBUI_JOBS[rid]["task"])
+          return rid, SparlectraApp.get_powerflow_result(rid)
+        end
+        page(rid) = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(rid)"; output_root, runtime).body)
+        history(rid) = SparlectraApp._webui_urldecode(Dict(SparlectraApp.route_sparlectra_webui("POST", "/powerflow/result/$(rid)/cgmes-state-profiles", Dict{String,Any}(); output_root, runtime).headers)["Location"])
+        zipname = SparlectraApp.CGMES_STATE_PROFILES_NAME
+
+        # the option on a power flow: SSH and SV (the delivery has its TP)
+        rid, res = job(Dict{String,Any}("cgmes_state_profiles" => "true"))
+        @test res["metadata"]["cgmes_state_profiles_status"] == "completed"
+        profiles = ZipArchives.ZipReader(read(joinpath(res["output_dir"], zipname)))
+        @test sort(ZipArchives.zip_names(profiles)) == ["sp_case14_SSH.xml", "sp_case14_SV.xml"]
+        @test occursin("/powerflow/artifact/$(rid)/$(zipname)", page(rid))
+        # the delivered EQ and TP with the written SSH and SV form a case
+        # whose power flow lands on the written SV
+        pack(joinpath(case_directory, "sp_case14_state.zip"), vcat([f => read(joinpath(delivery, f)) for f in ("sp_case14_EQ.xml", "sp_case14_TP.xml")],
+                                                                    [n => ZipArchives.zip_readentry(profiles, n) for n in ZipArchives.zip_names(profiles)]))
+        back = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "sp_case14_state.zip", "config_file" => cfg, "output_root" => joinpath(tmpdir, "runs_back")); case_directory)
+        end
+        @test back["status"] == "succeeded"
+        @test back["metadata"]["cgmes_sv_compare_n"] == 14
+        @test back["metadata"]["cgmes_sv_compare_max_dvm"] < 1e-6
+        @test back["metadata"]["cgmes_sv_compare_max_dva"] < 1e-4
+
+        # a case of another format names the reason instead
+        scf = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), "config_file" => cfg, "output_root" => joinpath(tmpdir, "runs_scf"), "cgmes_state_profiles" => true))
+        end
+        @test scf["metadata"]["cgmes_state_profiles_status"] == "skipped"
+        @test scf["metadata"]["cgmes_state_profiles_skip_reason"] == "not_a_cgmes_case"
+        @test !occursin("/cgmes-state-profiles", page(scf["run_id"]))
+
+        # from the history: the button repeats the run into the run's folder;
+        # the repeat is no run of its own
+        rid2, res2 = job(Dict{String,Any}())
+        @test !isfile(joinpath(res2["output_dir"], zipname))
+        @test occursin("/powerflow/result/$(rid2)/cgmes-state-profiles", page(rid2))
+        n_runs = length(SparlectraApp.list_powerflow_runs(output_root))
+        @test occursin("CGMES state profiles written (SSH, SV)", history(rid2))
+        @test length(SparlectraApp.list_powerflow_runs(output_root)) == n_runs
+        @test sort(ZipArchives.zip_names(ZipArchives.ZipReader(read(joinpath(res2["output_dir"], zipname))))) == ["sp_case14_SSH.xml", "sp_case14_SV.xml"]
+        @test occursin(Regex("written afterwards from the history, by repeating the power flow .* iterations $(res2["iterations"]) \\(run $(res2["iterations"])\\)"), read(joinpath(res2["output_dir"], "run.log"), String))
+        @test !(SparlectraApp.resolve_powerflow_artifact(rid2, zipname) isa Dict)
+        @test !occursin("/powerflow/result/$(rid2)/cgmes-state-profiles", page(rid2))
+        # a run that cannot get them is refused with the reason
+        @test occursin("need a successful power flow or state estimation of a CGMES case", history(scf["run_id"]))
+
+        # a state estimation: with the option, and from the history, where
+        # the repeat on the run's measurement set gives the run's estimate
+        gen = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "sp_case14.zip", "config_file" => cfg, "noise" => "true"); output_root, runtime)
+        set = SparlectraApp._webui_urldecode(String(match(r"measurement_file=([^&#]+)", Dict(gen.headers)["Location"]).captures[1]))
+        rid3, res3 = job(Dict{String,Any}("se_mode" => "true", "measurement_file" => set, "cgmes_state_profiles" => "true"))
+        @test res3["metadata"]["cgmes_state_profiles_status"] == "completed"
+        @test isfile(joinpath(res3["output_dir"], zipname))
+        rid4, res4 = job(Dict{String,Any}("se_mode" => "true", "measurement_file" => set))
+        @test occursin("from the repeated state estimation", history(rid4))
+        line = only(filter(l -> occursin("written afterwards from the history", l), readlines(joinpath(res4["output_dir"], "run.log"))))
+        m = match(r"largest difference to the run (\S+) pu and (\S+) deg over (\d+) buses", line)
+        @test parse(Float64, m.captures[1]) < 1e-9 && parse(Float64, m.captures[2]) < 1e-7
+        @test parse(Int, m.captures[3]) == 14
+        @test isfile(joinpath(res4["output_dir"], zipname))
       end
     end)() end
 
@@ -2408,7 +2555,7 @@ form:
       close(probe)
       lifecycle_io = IOBuffer()
       server = redirect_stderr(devnull) do
-        start_sparlectra_webui(port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = lifecycle_io)
+        start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = lifecycle_io)
       end
       startup_output = String(take!(lifecycle_io))
       _assert_no_webui_internal_lifecycle_markers(startup_output)
@@ -2498,7 +2645,7 @@ form:
         config_path = joinpath(config_root, "configuration.yaml")
         write(config_path, config_text)
         config_io = IOBuffer()
-        config_server = start_sparlectra_webui(
+        config_server = start_sparlectra_webui(warmup = false,
           port = config_port,
           output_root = joinpath(config_root, "runs"),
           config_file = config_path,
@@ -2530,7 +2677,7 @@ form:
       end
 
       close_io = IOBuffer()
-      restarted = start_sparlectra_webui(port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = close_io)
+      restarted = start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = close_io)
       take!(close_io)
       close(restarted)
       @test timedwait(() -> istaskdone(restarted.task), 2.0) == :ok
@@ -2538,7 +2685,7 @@ form:
       @test occursin("Sparlectra Web UI stopped by server close.", close_output)
 
       interrupt_io = IOBuffer()
-      interrupted = start_sparlectra_webui(port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = interrupt_io)
+      interrupted = start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = interrupt_io)
       take!(interrupt_io)
       @test SparlectraApp._wait_sparlectra_webui(interrupted; wait_for_task = _ -> throw(InterruptException()))
       @test timedwait(() -> istaskdone(interrupted.task), 2.0) == :ok
@@ -2551,7 +2698,7 @@ form:
       browser_port = Int(getsockname(browser_probe)[2])
       close(browser_probe)
       browser_io = IOBuffer()
-      browser_server = start_sparlectra_webui(
+      browser_server = start_sparlectra_webui(warmup = false,
         port = browser_port,
         output_root = output_root,
         shutdown_on_browser_close = true,
@@ -2580,7 +2727,7 @@ form:
       manual_port = Int(getsockname(manual_probe)[2])
       close(manual_probe)
       manual_io = IOBuffer()
-      manual_server = start_sparlectra_webui(
+      manual_server = start_sparlectra_webui(warmup = false,
         port = manual_port,
         output_root = output_root,
         open_browser = true,
@@ -2603,7 +2750,7 @@ form:
       heartbeat_port = Int(getsockname(heartbeat_probe)[2])
       close(heartbeat_probe)
       heartbeat_io = IOBuffer()
-      heartbeat_server = start_sparlectra_webui(
+      heartbeat_server = start_sparlectra_webui(warmup = false,
         port = heartbeat_port,
         output_root = output_root,
         auto_shutdown_on_browser_close = true,
@@ -2635,7 +2782,7 @@ form:
       # browser-close shutdown off, whatever the caller asks for
       ssh_port = free_port()
       ssh_io = IOBuffer()
-      ssh_server = start_sparlectra_webui(port = ssh_port, output_root = remote_root, remote = true, open_browser = true, auto_shutdown_on_browser_close = true, _lifecycle_io = ssh_io, _browser_opener = opener)
+      ssh_server = start_sparlectra_webui(warmup = false, port = ssh_port, output_root = remote_root, remote = true, open_browser = true, auto_shutdown_on_browser_close = true, _lifecycle_io = ssh_io, _browser_opener = opener)
       try
         @test isempty(opened)
         @test ssh_server.runtime.shutdown_on_browser_close == false
@@ -2656,7 +2803,7 @@ form:
       end
       # a local start reports itself as local, with the same tunnel line
       local_port = free_port()
-      local_server = start_sparlectra_webui(port = local_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
+      local_server = start_sparlectra_webui(warmup = false, port = local_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
       try
         @test webui_connection_info(local_server).mode == :local
         @test webui_connection_info(local_server).port == local_port
@@ -2670,7 +2817,7 @@ form:
       direct_config = joinpath(dirname(remote_root), "remote_direct.yaml")
       write(direct_config, "config_version: 1\nwebui:\n  remote_mode: direct\n  remote_bind_address: 127.0.0.1\n  remote_port: $(direct_port)\n  remote_access_token: \"$(token)\"\n")
       direct_io = IOBuffer()
-      direct_server = @test_logs (:warn, r"not encrypted") match_mode = :any start_sparlectra_webui(output_root = remote_root, config_file = direct_config, remote = true, open_browser = true, _lifecycle_io = direct_io, _browser_opener = opener)
+      direct_server = @test_logs (:warn, r"not encrypted") match_mode = :any start_sparlectra_webui(warmup = false, output_root = remote_root, config_file = direct_config, remote = true, open_browser = true, _lifecycle_io = direct_io, _browser_opener = opener)
       try
         @test isempty(opened)
         info = webui_connection_info(direct_server)
@@ -2702,7 +2849,7 @@ form:
         # two servers in one process, requests interleaved: every page names
         # the server that answered it (Info menu and footer), never the other
         second_port = free_port()
-        second_server = start_sparlectra_webui(port = second_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
+        second_server = start_sparlectra_webui(warmup = false, port = second_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
         try
           function fetch_page(port, cookie)
             s = connect(ip"127.0.0.1", UInt16(port))
@@ -3337,8 +3484,11 @@ function _webui_short_circuit_status_tests()
       register_layout_renderer!(stub)
       @test layout_renderer() === stub
       mktempdir() do dir
-        src = joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json")
-        doc = Sparlectra.scf_json_parse(read(src, String))
+        doc = Sparlectra.scf_json_parse(read(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), String))
+        # the same case without its diagram
+        delete!(doc["sparlectra"], "layout")
+        src = joinpath(dir, "c5_plain.scf.json")
+        write(src, Sparlectra.scf_json_string(doc))
         doc["sparlectra"]["layout"] = Dict{String,Any}("layout_version" => 1, "orientation" => "y_down", "diagrams" => Any[Dict{String,Any}("name" => "hand", "items" => Any[
           Dict{String,Any}("kind" => "node", "id" => 1, "points" => Any[Any[0.0, 0.0], Any[0.0, 10.0]]),
           Dict{String,Any}("kind" => "node", "id" => 2, "points" => Any[Any[100.0, 0.0], Any[100.0, 10.0]]),
@@ -3389,7 +3539,7 @@ function _webui_short_circuit_status_tests()
         # gets a message that names every place searched
         user_cases = SparlectraApp.default_webui_case_cache_dir(out)
         shipped = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=sp_case5.scf.json"; output_root = out)
-        @test shipped.status == 404 && occursin("has no diagram layout", String(copy(shipped.body)))
+        @test shipped.status == 200 && occursin("data-kind=\"node\"", String(copy(shipped.body)))
         @test !isfile(joinpath(user_cases, "sp_case5.scf.json"))
         nowhere = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=sp_nowhere.scf.json"; output_root = out).body))
         @test occursin("Case not found: sp_nowhere.scf.json (searched: ", nowhere)
@@ -3417,7 +3567,7 @@ function _webui_short_circuit_status_tests()
           @test occursin(note, body) && occursin(doclink, body)
           @test !occursin("data-kind=", body)
         end
-        @test length(calls) == 2
+        @test length(calls) == 3
         @test_throws ArgumentError SparlectraApp.render_line_diagram_page(redirect_stdout(() -> Sparlectra.importSCF(f), devnull); title = "x")
         register_layout_renderer!(stub)
         net = redirect_stdout(() -> Sparlectra.importSCF(f), devnull)
@@ -3465,12 +3615,158 @@ function _webui_short_circuit_status_tests()
         page = SparlectraApp.render_line_diagram_page(net; title = "x", boxes, has_run = true)
         @test occursin("const RUN = true;", page) && occursin("\"Bus $(nb)\"", page)
         @test SparlectraApp._webui_json(Dict("a" => ["</script>"])) == "{\"a\":[\"\\u003c/script>\"]}"
+        # switching from the diagram: the run repeats with the switch
+        # positions it ran with, one entry per switch, the new one replacing
+        # an entry for the same mRID with or without the underscore
+        write(joinpath(run, "effective_config.yaml"), "cgmes_import:\n  switch_positions: [\"_SW1=open\", \"SW2=closed\"]\n")
+        ran = SparlectraApp._webui_run_switch_positions(run, "x_cgmes.zip")
+        @test ran == ["_SW1=open", "SW2=closed"]
+        @test SparlectraApp._webui_switch_positions_with(ran, "SW1", false) == ["SW2=closed", "SW1=closed"]
+        @test SparlectraApp._webui_switch_positions_with(ran, "_SW3", true) == ["_SW1=open", "SW2=closed", "_SW3=open"]
+        @test isempty(SparlectraApp._webui_run_switch_positions(run, "x.scf.json"))
+        @test isempty(SparlectraApp._webui_run_switch_positions(iso, "x_cgmes.zip"))
+        # a request without a valid position starts no run, a run without
+        # its folder neither
+        none(args...; kwargs...) = error("no run may start")
+        @test SparlectraApp.handle_line_diagram_operate(run_id, Dict("changes" => "switch:_SW2=open\nswitch:_SW1=half"); output_root = dir, runner = none).status == 400
+        @test SparlectraApp.handle_line_diagram_operate(run_id, Dict("changes" => ""); output_root = dir, runner = none).status == 400
+        @test SparlectraApp.handle_line_diagram_operate("missing_run", Dict("changes" => "switch:_SW1=open"); output_root = dir, runner = none).status == 404
       end
     finally
       # the slot is process-wide; the next testset finds it as before, and
       # the run of this test leaves the job table
       register_layout_renderer!(previous)
       delete!(SparlectraApp._POWERFLOW_WEBUI_JOBS, run_id)
+    end
+  end)() end
+  # Switches operated on the line diagram, for a case file (the branch ends)
+  # and a CGMES delivery (its breakers): every action repeats the run with
+  # the new position, from the documents and islands the run before left in
+  # memory. The truth is the same request without anything kept.
+  @testset "switching on the line diagram" begin (function ()
+    memory_on = SparlectraApp._SWITCH_MEMORY_ON[]
+    try
+      mktempdir() do dir
+        cases = mkpath(joinpath(dir, "cases"))
+        scf = cp(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case14.scf.json"), joinpath(cases, "sp_case14.scf.json"))
+        cgmes = joinpath(cases, "sp_case14_cgmes.zip")
+        SparlectraApp._webui_pack_cgmes_demo!(joinpath(pkgdir(SparlectraAdapters), "data", "cgmes_demo", "sp_case14"), cgmes)
+        store = CGMESImporter.loadCGMES(cgmes)
+        breaker = only(b.mrid for b in CGMESImporter.objectsOf(store, :Breaker) if b.attrs[:name] == "CB_Ostheim_Neuwiese_1_1")
+        line = first(read_scf_json(scf).data.line).id
+        voltages(outdir) = read(joinpath(outdir, "bus_voltages_complex.csv"), String)
+        for (case, field, switch) in ((scf, "model_switch_positions", "$(line).to"), (cgmes, "cgmes_switch_positions", breaker))
+          request(root) = Dict{String,Any}("casefile" => case, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root, "detailed_result_csv" => true)
+          root = joinpath(dir, "kept_" * field)
+          results = Any[]
+          # the page starts the run in the background; its result is recorded
+          runner(req; kwargs...) = (push!(results, SparlectraApp.start_powerflow_run(req; kwargs...)); results[end])
+          SparlectraApp._SWITCH_MEMORY_ON[] = true
+          run = SparlectraApp.start_powerflow_run(request(root); case_directory = cases)
+          @test run["status"] == "succeeded"
+          function operate(id, position)
+            n = length(results)
+            answer = SparlectraApp.handle_line_diagram_operate(id, Dict("changes" => "switch:$(switch)=$(position)"); output_root = root, case_directory = cases, runner)
+            finished() = length(results) > n && SparlectraApp._webui_active_job(; states = SparlectraApp._POWERFLOW_WEBUI_BLOCKING_STATES) === nothing
+            @test timedwait(finished, 60.0; pollint = 0.05) === :ok
+            return answer
+          end
+          opened = operate(run["run_id"], "open")
+          @test opened.status in (302, 303)
+          closed = operate(results[1]["run_id"], "closed")
+          @test closed.status in (302, 303)
+          @test SparlectraApp._webui_run_switch_positions(results[1]["output_dir"], case) == ["$(switch)=open"]
+          @test SparlectraApp._webui_run_switch_positions(results[2]["output_dir"], case) == ["$(switch)=closed"]
+          @test SparlectraApp._SWITCH_MEMORY[].case_path == abspath(case) && SparlectraApp._SWITCH_MEMORY[].documents.hits > 0
+          # the diagram of the run draws that switch open, and only that one
+          net = SparlectraApp._webui_layout_net(case, ""; switch_positions = ["$(switch)=open"])
+          @test [i.mrid for i in only(net.layout.diagrams).items if i.kind === :switch && layout_item_info(net, i).open] == [switch]
+          if case == scf
+            box = SparlectraApp._webui_diagram_boxes(net, results[1]["output_dir"])["end:" * switch]
+            @test box["title"] == "Switch Blanksee_Ostheim at Ostheim_110"
+          end
+          # nothing kept
+          SparlectraApp._SWITCH_MEMORY_ON[] = false
+          for (k, position) in enumerate(("open", "closed"))
+            fresh = SparlectraApp.start_powerflow_run(merge(request(joinpath(dir, "fresh_" * field)), Dict("config_overrides" => Dict{String,Any}(SparlectraApp._webui_switch_key(case) => ["$(switch)=$(position)"]))); case_directory = cases)
+            @test voltages(fresh["output_dir"]) == voltages(results[k]["output_dir"])
+          end
+          @test voltages(results[1]["output_dir"]) != voltages(results[2]["output_dir"])
+        end
+      end
+    finally
+      SparlectraApp._SWITCH_MEMORY_ON[] = memory_on
+      SparlectraApp._SWITCH_MEMORY[] = nothing
+    end
+  end)() end
+  # A tap changer set on the line diagram: the run repeats with it held, a
+  # switch operated after that keeps it, and it goes back to the case.
+  @testset "tap changers on the line diagram" begin (function ()
+    try
+      mktempdir() do dir
+        cases = mkpath(joinpath(dir, "cases"))
+        root = joinpath(dir, "runs")
+        cgmes = joinpath(cases, "sp_case14_cgmes.zip")
+        SparlectraApp._webui_pack_cgmes_demo!(joinpath(pkgdir(SparlectraAdapters), "data", "cgmes_demo", "sp_case14"), cgmes)
+        scf(name) = cp(joinpath(pkgdir(Sparlectra), "data", "scf", name), joinpath(cases, name))
+        results = Any[]
+        runner(req; kwargs...) = (push!(results, SparlectraApp.start_powerflow_run(req; kwargs...)); results[end])
+        function operate(id, changes...)
+          n = length(results)
+          answer = SparlectraApp.handle_line_diagram_operate(id, Dict("changes" => join(changes, "\n")); output_root = root, case_directory = cases, runner)
+          @test answer.status in (302, 303)
+          finished() = length(results) > n && SparlectraApp._webui_active_job(; states = SparlectraApp._POWERFLOW_WEBUI_BLOCKING_STATES) === nothing
+          @test timedwait(finished, 60.0; pollint = 0.05) === :ok
+          return results[end]
+        end
+        start(case) = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => case, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root, "detailed_result_csv" => true); case_directory = cases)
+        ran(run) = SparlectraApp._webui_run_tap_positions(run["output_dir"])
+        function boxes(case, run)
+          taps = ran(run)
+          return SparlectraApp._webui_diagram_boxes(SparlectraApp._webui_layout_net(case, ""; tap_positions = taps), run["output_dir"]; tap_positions = taps)
+        end
+        row(box, name) = only(r for r in box["rows"] if r[1] == name)
+
+        # sp_case60: branch 72 is a phase shifter that regulates its power
+        case = scf("sp_case60.scf.json")
+        first_run = start(case)
+        box = boxes(case, first_run)["branch:72"]
+        tap = only(t for t in box["taps"] if t["name"] == "131.phase")
+        @test (tap["low"], tap["high"], tap["held"]) == (-12, 12, false)
+        # the step its control ended at, not the one of the case
+        @test row(box, "phase tap")[3] == string(tap["step"]) != "0"
+        @test row(box, "phase tap control")[2] == "automatic"
+        held = operate(first_run["run_id"], "tap:131.phase=4")
+        @test ran(held) == ["131.phase=4"]
+        box = boxes(case, held)["branch:72"]
+        @test row(box, "phase shift")[3] == "4.00 deg" && row(box, "phase tap")[3] == "4"
+        @test row(box, "phase tap control")[2] == "set by hand"
+        line = first(read_scf_json(case).data.line).id
+        # several changes in one run; the phase step set before stays
+        ratio = first(t for b in values(boxes(case, held)) for t in get(b, "taps", []) if endswith(t["name"], ".ratio") && t["low"] <= 1 <= t["high"])
+        switched = operate(held["run_id"], "switch:$(line).to=open", "tap:$(ratio["name"])=1")
+        @test ran(switched) == ["131.phase=4", "$(ratio["name"])=1"]
+        @test SparlectraApp._webui_run_switch_positions(switched["output_dir"], case) == ["$(line).to=open"]
+        back = operate(switched["run_id"], "tap:131.phase=case")
+        @test ran(back) == ["$(ratio["name"])=1"]
+        @test SparlectraApp._webui_run_switch_positions(back["output_dir"], case) == ["$(line).to=open"]
+
+        # a CGMES delivery names the changer by its mRID
+        first_run = start(cgmes)
+        tap = only(boxes(cgmes, first_run)["branch:16"]["taps"])
+        held = operate(first_run["run_id"], "tap:$(tap["name"])=2")
+        # step 2 of 0.0125 on the from side multiplies the ratio
+        @test row(boxes(cgmes, held)["branch:16"], "ratio")[3] == "1.0250"
+
+        # a transformer without a tap changer says so; no step, no run
+        case9 = scf("sp_case9.scf.json")
+        box = SparlectraApp._webui_diagram_boxes(SparlectraApp._webui_layout_net(case9, ""), "")["branch:1"]
+        @test isempty(box["taps"]) && row(box, "tap changer")[2] == "none in the case data"
+        none(args...; kwargs...) = error("no run may start")
+        @test SparlectraApp.handle_line_diagram_operate(held["run_id"], Dict("changes" => "tap:$(tap["name"])=1.5"); output_root = root, runner = none).status == 400
+      end
+    finally
+      SparlectraApp._SWITCH_MEMORY[] = nothing
     end
   end)() end
   @testset "short-circuit status levels on a placeholder machine" begin (function ()

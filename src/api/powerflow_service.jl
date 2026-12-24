@@ -70,9 +70,9 @@ function _resolve_powerflow_casefile(
   # a .powsybl table bundle is a directory; by its bare name it lies in the
   # case directory (a full path was returned by the isdir check above)
   is_bundle_name = extension == ".powsybl"
-  is_iidm || is_bundle_name || extension in (".m", ".jl", ".dat", ".zip", ".json") || throw(ArgumentError("Unsupported casefile extension: $(requested) (expected .m, .jl, .DAT, .zip, .json, .xiidm, or a .powsybl bundle directory)"))
+  is_iidm || is_bundle_name || extension in (".m", ".jl", ".dat", ".zip", ".json", ".uct") || throw(ArgumentError("Unsupported casefile extension: $(requested) (expected .m, .jl, .DAT, .zip, .json, .uct, .xiidm, or a .powsybl bundle directory)"))
   if isfile(requested)
-    if is_iidm || extension in (".zip", ".json")
+    if is_iidm || extension in (".zip", ".json", ".uct")
       return abspath(requested)
     end
     if extension == ".dat"
@@ -121,6 +121,12 @@ function _resolve_powerflow_casefile(
   if extension == ".json"
     local_scf = joinpath(trusted_directory, requested)
     isfile(local_scf) && return abspath(local_scf)
+    throw(ArgumentError("Case file not found: $(requested)"))
+  end
+  # a UCTE file is a local case as well: nothing to fetch for it
+  if extension == ".uct"
+    local_uct = joinpath(trusted_directory, requested)
+    isfile(local_uct) && return abspath(local_uct)
     throw(ArgumentError("Case file not found: $(requested)"))
   end
   if extension == ".dat"
@@ -250,8 +256,21 @@ resolved there through [`ensure_casefile`](@ref) and remain the executed source.
 Generated Julia cache files in that directory are hidden from the Web UI service
 path: explicit `.jl` requests resolve to a matching `.m` source when present and
 are rejected otherwise.
+
+Every run of this entry (power flow, state estimation, placement, QSTS, N-1)
+holds the garbage collector off from its start to its end, the import
+included, and switches it on again when it ends, also after an error
+([`with_gc_paused`](@ref), `runtime.gc_pause`). The memory guard of the
+pause collects once when the process grows past its limit.
 """
 function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothing,AbstractString} = nothing, case_resolver = _resolve_powerflow_casefile)::Dict{String,Any}
+  # the warm-up of a Web UI process compiles the run paths; a run started
+  # meanwhile waits for it instead of compiling the same code alongside
+  _await_run_warmup(_service_request_value(request, "phase_callback", phase -> nothing))
+  return with_gc_paused(() -> _start_powerflow_run(request; case_directory = case_directory, case_resolver = case_resolver))
+end
+
+function _start_powerflow_run(request::AbstractDict; case_directory::Union{Nothing,AbstractString} = nothing, case_resolver = _resolve_powerflow_casefile)::Dict{String,Any}
   request_start = time_ns()
   phases = Dict{Symbol,Float64}()
   cancellation_token = _service_request_value(request, "cancellation_token", nothing)
@@ -405,6 +424,8 @@ function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothin
   detailed_result_csv isa Bool || return _service_failure("invalid_request", "detailed_result_csv must be boolean.")
   export_cgmes = _service_request_value(request, "export_cgmes", false)
   export_cgmes isa Bool || return _service_failure("invalid_request", "export_cgmes must be boolean.")
+  cgmes_state_profiles = _service_request_value(request, "cgmes_state_profiles", false)
+  cgmes_state_profiles isa Bool || return _service_failure("invalid_request", "cgmes_state_profiles must be boolean.")
   detailed_result_csv_semicolon = _service_request_value(request, "detailed_result_csv_semicolon", false)
   detailed_result_csv_semicolon isa Bool || return _service_failure("invalid_request", "detailed_result_csv_semicolon must be boolean.")
   detailed_result_csv_format = _service_request_value(request, "detailed_result_csv_format", nothing)
@@ -621,6 +642,7 @@ function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothin
         # on preparing_configuration for the whole estimation
         phase_callback = phase_callback,
         timestamp = se_timestamp,
+        cgmes_state_profiles = cgmes_state_profiles,
       )
     catch err
       err isa PowerFlowAborted && rethrow()
@@ -684,6 +706,7 @@ function start_powerflow_run(request::AbstractDict; case_directory::Union{Nothin
       run_diagnostics = run_diagnostics,
       detailed_result_csv = detailed_result_csv,
       export_cgmes = export_cgmes,
+      cgmes_state_profiles = cgmes_state_profiles,
       phase_timings = phases,
       run_id = run_id,
       cancellation_token = cancellation_token,

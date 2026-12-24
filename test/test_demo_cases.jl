@@ -33,7 +33,7 @@ function run_demo_case_tests()
     # would silently undo that guarantee).
     @testset "shipped cases load through the Web UI" begin (function ()
       app_root = normpath(pkgdir(Sparlectra))
-      offered = SparlectraApp._webui_bundled_scf_options(app_root)
+      offered = SparlectraApp._webui_bundled_case_options(app_root)
       @test "sp_case14.scf.json" in offered
       @test "sp_case6tap.scf.json" in offered
       @test "sp_casePST.scf.json" in offered
@@ -42,6 +42,23 @@ function run_demo_case_tests()
       @test "feeder3_hardpv_A.scf.json" in offered
       @test "feeder3_hardpv_pgm.json" in offered
       @test !("README.md" in offered)
+      # every case file of the shipped folders is offered, in the order of
+      # the numbers, and the Case page lists them under their own heading
+      adapters = joinpath(pkgdir(SparlectraApp.SparlectraAdapters), "data")
+      folders = [(joinpath(app_root, "data", "scf"), ".scf.json"), (joinpath(app_root, "data", "qsts"), ".qsts.zip"), (joinpath(adapters, "mpower"), ".m"), (joinpath(adapters, "PGM"), ".json"),
+                 (joinpath(adapters, "powsybl"), ".xiidm"), (joinpath(adapters, "ucte_demo"), ".uct"), (joinpath(adapters, "dtf_demo"), ".DAT")]
+      shipped = [f for (dir, ending) in folders for f in readdir(dir) if endswith(f, ending) && !startswith(f, "warmup_")]
+      append!(shipped, string.(readdir(joinpath(adapters, "cgmes_demo")), "_cgmes.zip"))
+      @test issubset(shipped, offered) && length(shipped) > 30
+      @test findfirst(==("sp_case60.scf.json"), offered) < findfirst(==("sp_case118.scf.json"), offered) < findfirst(==("sp_case188.scf.json"), offered)
+      mktempdir() do folder
+        write(joinpath(folder, "own.m"), "function mpc = own\n")
+        page = SparlectraApp.render_case_page(; application_root = app_root, case_directory = folder)
+        at(name) = first(findfirst("data-case-option=\"$(name)\"", page))
+        @test all(at(name) < at("own.m") for name in shipped)
+        # every offered name is found by the run
+        @test all(SparlectraApp._webui_locate_case(name, folder; application_root = app_root)[1] !== nothing for name in shipped)
+      end
       cache = mktempdir()
       ctx = SparlectraApp._webui_case_context(; application_root = app_root, case_directory = cache)
       @test "sp_case14.scf.json" in ctx.casefiles

@@ -60,7 +60,7 @@ const WEBUI_HELP_TOPICS = Dict(
   # the case-export controls: what the two files contain and what a plain PGM
   # export deliberately leaves out
   "webui.scf_export" => (label = "Case export (SCF / plain PGM)", hint = "Write the selected case into the case directory as an SCF file (.scf.json) or as a plain power-grid-model dataset (.pgm.json) without the sparlectra block.", doc = "scf/#scf-writing"),
-  "webui.case_format" => (label = "Case input format", hint = "Auto tells MATPOWER, CGMES, SCF/PGM JSON, PowSyBl and DTF apart from the file content. Pick a format only when the file does not say what it is.", doc = "webui_reference/#webui-form-options"),
+  "webui.case_format" => (label = "Case input format", hint = "Auto tells MATPOWER, CGMES, SCF/PGM JSON, PowSyBl, UCTE and DTF apart from the file content. Pick a format only when the file does not say what it is.", doc = "webui_reference/#webui-form-options"),
   "webui.for002_reference_file" => (label = "Optional FOR002 reference file", hint = "Optional FOR002 file for the legacy reference comparison of a DTF run: absolute path, path in the case cache, or an offered candidate. Not a primary case.", doc = "webui_reference/#webui-form-options"),
   "webui.dtf_outage_selection" => (label = "Selected DTF outage labels/indices", hint = "One outage label or index of the DTF case, used with the run mode selected. The result page shows a compact outage summary; the rows stay in the artifacts.", doc = "webui_reference/#webui-form-options"),
   "webui.config_maintenance" => (label = "Configuration maintenance", hint = "Check compares the YAML with the template and previews the refresh without writing; Refresh adds missing keys after a backup; the Editor edits the file.", doc = "webui_reference/#webui-configuration"),
@@ -104,7 +104,7 @@ const WEBUI_HELP_TOPICS = Dict(
   "power_flow.apslf.nr_polish" => (label = "APSLF NR polish", hint = "Run a Newton-Raphson polishing step on the APSLF series result. Default off: the series alone is a load-flow solution.", doc = "powerflow_configuration/#pf-solver-selection"),
   "power_flow.apslf.convergence_radius" => (label = "APSLF convergence radius", hint = "Evaluate the APSLF convergence radius, the distance of the nearest Padé pole to the evaluation point. Costs about as much as the solve; shown with the result.", doc = "powerflow_configuration/#pf-solver-selection"),
   "power_flow.apslf.precision" => (label = "APSLF precision", hint = "Arithmetic of the series: float64 or double_double. double_double helps where float64 stops at its precision limit; without NR polish it needs order 48 or 56.", doc = "powerflow_configuration/#pf-solver-selection"),
-  "power_flow.flatstart" => (label = "Flat start", hint = "Slack angle everywhere, PQ buses at the mean setpoint of their island, stored voltages ignored, no projection or DC start.", doc = "webui_reference/#webui-flat-start"),
+  "power_flow.flatstart" => (label = "Flat start", hint = "Slack angle everywhere, PQ and PV buses at the mean setpoint of their island, stored voltages ignored, no projection or DC start.", doc = "webui_reference/#webui-flat-start"),
   "power_flow.start_mode.rotate_behind_pst" => (label = "Flat start turned behind phase shifters", hint = "Flat start: a bus reached only across phase shifters starts at the slack angle plus their shifts; a bus a path without shifter reaches keeps the slack angle.", doc = "powerflow_configuration/#pf-start-mode"),
   "power_flow.start_mode.ratio_profile" => (label = "Ratio profile as a start candidate", hint = "PQ buses scaled by the transformer ratios as a start candidate. Off under a flat start; otherwise used only by the rescue alternate start and the auto mode.", doc = "powerflow_configuration/#pf-start-mode"),
   "power_flow.apslf_start.enabled" => (label = "Use APSLF start values", hint = "APSLF solver as a guarded start-value generator ahead of Newton-Raphson: the candidate is kept only if it improves the mismatch. Not with solver APSLF.", doc = "powerflow_configuration/#pf-apslf-start"),
@@ -136,13 +136,14 @@ const WEBUI_HELP_TOPICS = Dict(
   "power_flow.trust_region.initial_radius" => (label = "Initial trust-region radius", hint = "Starting trust-region radius in per-unit state-vector norm. Larger values risk more rejected or shrunk first steps on hard cases.", doc = "powerflow_configuration/#pf-trust-region"),
   "power_flow.trust_region.eta_accept" => (label = "Trust-region acceptance ratio (eta)", hint = "Minimum actual-to-predicted reduction ratio to accept a trial step. Higher values reject more trials and add shrink-and-retry iterations.", doc = "powerflow_configuration/#pf-trust-region"),
   "power_flow.trust_region.step_mode" => (label = "Trust-region step mode", hint = "Trial-step construction: scaled rescales the full Newton direction to the radius; dogleg blends it with a steepest-descent step when the radius shrinks.", doc = "powerflow_configuration/#pf-trust-region"),
-  "cgmes_import.start_values" => (label = "CGMES start values", hint = "auto starts from the delivery's SvVoltage state when it carries one, else flat; sv always uses the imported state, flat always starts flat.", doc = "cgmes_import/#cgmes-import-config"),
+  "cgmes_import.start_values" => (label = "CGMES start values", hint = "auto starts from the delivery's SvVoltage state when it carries one, else flat; sv, dc and flat force one of them.", doc = "cgmes_import/#cgmes-import-config"),
   "cgmes_import.hvdc_mode" => (label = "HVDC converters", hint = "HVDC converter model: fixed injections reproduce the delivery snapshot; a paired controller couples both converters of a link and makes the transfer steerable.", doc = "cgmes_import/#cgmes-import-config"),
   "matpower_import.matpower_dcline_mode" => (label = "DC-line mode", hint = "Model of active mpc.dcline rows: pf_injections adds two fixed terminal injections per row; paired_control also couples each pair as a steerable HVDC link.", doc = "matpower/#matpower-options"),
   "cgmes_import.require_boundary" => (label = "Require boundary set", hint = "Fail the CGMES import when topology references stay unresolved (boundary set missing). Uncheck to import an incomplete delivery anyway.", doc = "cgmes_import/#cgmes-import-config"),
   "cgmes_import.infer_base_voltages" => (label = "Infer missing base voltages", hint = "Reconstruct missing nominal voltages from SV voltages and transformer ratings when the delivery has no BaseVoltage catalog. Pair with an unchecked boundary set.", doc = "cgmes_import/#cgmes-import-config"),
   "cgmes_import.equivalent_injection_as_source" => (label = "Equivalent injections as source", hint = "An EquivalentInjection on the SV angle reference or a boundary node becomes a regulating source at its SV voltage; the one on the reference is the slack.", doc = "cgmes_import/#cgmes-import-config"),
   "cgmes_import.read_dynamics" => (label = "Read dynamic data (DY profile)", hint = "Read the DY profile and give the machines their dynamic data (inertia, damping, rating, droop). No calculation reads it; off, the DY file is skipped.", doc = "cgmes_import/#cgmes_dynamics"),
+  "cgmes_import.switch_positions" => (label = "Switch positions", hint = "Switches set to a position, mRID=open or mRID=closed, separated by semicolons; the line diagram of a run fills it. Empty: every switch as delivered.", doc = "cgmes_import/#cgmes_retained_switches"),
   "cgmes_import.area_source" => (label = "Bus areas", hint = "Area of each bus for the multi-area estimation: the operator model of a CGM, the sub-region or region of the substation, or none.", doc = "cgmes_import/#cgmes-import-config"),
   "powsybl_import.hvdc_mode" => (label = "HVDC converters (PowSyBl)", hint = "HVDC converter model of a PowSyBl network: fixed injections reproduce the OpenLoadFlow snapshot; a paired controller is not implemented yet.", doc = "powsybl_import/#powsybl-import-config"),
   "powsybl_import.remote_regulation" => (label = "Remote voltage regulation (PowSyBl)", hint = "Generator regulating another bus: remote (default) controls the regulated bus in the outer loop, hold_local keeps it PV at its own bus, pq fixes P and Q.", doc = "powsybl_import/#powsybl-import-config"),
@@ -186,6 +187,8 @@ const WEBUI_HELP_TOPICS = Dict(
   "matpower_import.pv_voltage_source" => (label = "PV voltage source", hint = "Source of the PV voltage setpoint: the generator VG (standard MATPOWER) or the bus VM; auto and strict_check use VG and warn when VG and VM differ.", doc = "matpower/#matpower-options"),
   "matpower_import.compare_voltage_reference" => (label = "Voltage reference comparison", hint = "Voltage reference used when results are compared with the case data: bus VM, generator VG, the imported setpoint, or hybrid when VM and VG disagree.", doc = "matpower/#matpower-options"),
   "model.tap_changer_model" => (label = "Tap-changer model", hint = "Tap-changer model applied to all transformers after import: ideal, or impedance correction that scales R and X with the tap position.", doc = "matpower/#matpower-options"),
+  "model.switch_positions" => (label = "Switch positions", hint = "Switches of the case file set to a position, 12=open for a link, 12.from=open for a line end, separated by semicolons; the line diagram of a run fills it.", doc = "scf/#scf_switch_positions"),
+  "model.tap_positions" => (label = "Tap positions", hint = "Tap changers held at a step, 12.ratio=3 or 12.phase=-2 (CGMES: mRID=3), separated by semicolons; the line diagram of a run fills it.", doc = "configuration/#tap_positions"),
   "model.nominal_frequency_hz" => (label = "System frequency", hint = "Acts only where capacitance is used: lines from per-km capacitance, PGM/SCF c1. Short circuit is frequency independent; ohm, siemens or pu cases are unchanged.", doc = "configuration/#system_frequency"),
   "matpower_export.write_solution" => (label = "Write solution into MATPOWER export", hint = "Write the solved bus VM/VA state and the branch flow columns into the MATPOWER export. Off exports a pure model file with flat voltages.", doc = "matpower/#matpower-options"),
   "output.logfile_results" => (label = "Logfile output mode", hint = "Detail of the solved result tables in run.log: off, compact, classic (result report plus timing summary) or full (adds the effective configuration).", doc = "performance_profiling/#perf-output"),
@@ -196,6 +199,7 @@ const WEBUI_HELP_TOPICS = Dict(
   # the link in the info box of the Line diagram buttons without a renderer
   "webui.line_diagram" => (label = "Line diagram", hint = "Opens the single-line diagram of the case, drawn by SparlectraDiagram, with the results of the last run on click.", doc = "line_diagram_drawing/#line_diagram_drawing"),
   "webui.export_cgmes" => (label = "CGMES export artifact", hint = "Write the case as one re-importable CGMES delivery (EQ, TP, SSH, SV in a ZIP) into the run's artifacts, for every case format and also on non-converged runs.", doc = "cgmes_export/#cgmes-export-webui"),
+  "webui.cgmes_state_profiles" => (label = "CGMES state profiles", hint = "After a converged power flow or state estimation of a CGMES case, write the solved state as SSH and SV profiles (ZIP) that refer to the delivered EQ and TP.", doc = "cgmes_export/#cgmes_state_profiles_webui"),
 )
 
 const WEBUI_FORM_HELP_TOPICS = Dict(
@@ -330,6 +334,7 @@ const WEBUI_FORM_HELP_TOPICS = Dict(
   "cgmes_start_values" => "cgmes_import.start_values",
   "cgmes_hvdc_mode" => "cgmes_import.hvdc_mode",
   "cgmes_area_source" => "cgmes_import.area_source",
+  "cgmes_switch_positions" => "cgmes_import.switch_positions",
   "matpower_import_dcline_mode" => "matpower_import.matpower_dcline_mode",
   "cgmes_require_boundary" => "cgmes_import.require_boundary",
   "cgmes_infer_base_voltages" => "cgmes_import.infer_base_voltages",
@@ -377,6 +382,8 @@ const WEBUI_FORM_HELP_TOPICS = Dict(
   "matpower_import_compare_voltage_reference" => "matpower_import.compare_voltage_reference",
   "matpower_import_apply_bus_names" => "matpower_import.apply_bus_names",
   "transformer_tap_changer_model" => "model.tap_changer_model",
+  "model_switch_positions" => "model.switch_positions",
+  "model_tap_positions" => "model.tap_positions",
   "model_nominal_frequency_hz" => "model.nominal_frequency_hz",
   "matpower_export_write_solution" => "matpower_export.write_solution",
   "output_logfile_results" => "output.logfile_results",
@@ -384,6 +391,7 @@ const WEBUI_FORM_HELP_TOPICS = Dict(
   "detailed_result_csv" => "webui.detailed_result_csv",
   "detailed_result_csv_format" => "webui.detailed_result_csv_format",
   "export_cgmes" => "webui.export_cgmes",
+  "cgmes_state_profiles" => "webui.cgmes_state_profiles",
   # the button of the Info panel, not a form field
   "update_check" => "webui.update_check",
   # the info box of the Line diagram buttons without a renderer, not a form field
