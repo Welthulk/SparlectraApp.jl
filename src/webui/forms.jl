@@ -1263,7 +1263,7 @@ function _webui_normalize_case_profile_form_value(field::AbstractString, value)
   # the PowSyBl slack list and the switch positions are YAML lists in
   # the configuration and one semicolon-separated text in the form (the
   # reader takes both spellings)
-  if String(field) in ("powsybl_import_slack_ids", "cgmes_switch_positions", "model_switch_positions", "model_tap_positions") && value isa AbstractVector
+  if String(field) in ("powsybl_import_slack_ids", "cgmes_switch_positions", "model_switch_positions", "model_tap_positions", "model_unit_setpoints") && value isa AbstractVector
     return join((strip(string(v)) for v in value), "; ")
   end
   type = get(_WEBUI_CASE_PROFILE_FIELD_TYPES, String(field), String)

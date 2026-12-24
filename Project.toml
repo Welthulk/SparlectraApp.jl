@@ -1,6 +1,6 @@
 name = "SparlectraApp"
 uuid = "2e39659a-4f4c-4326-b34e-e3df865cea74"
-version = "2.1.0"
+version = "2.1.1"
 authors = ["Udo Schmitz"]
 
 [deps]
@@ -40,10 +40,10 @@ Printf = "1"
 Random = "1"
 SHA = "0.7, 1"
 Sockets = "1"
-Sparlectra = "~2.1"
-SparlectraAdapters = "~2.1"
+Sparlectra = "~2.1.1"
+SparlectraAdapters = "~2.1.1"
 SparlectraBatch = "0.1.1"
-SparlectraDiagram = "0.1.1"
+SparlectraDiagram = "0.1.2"
 SparseArrays = "1"
 TOML = "1.0.3"
 UUIDs = "1"

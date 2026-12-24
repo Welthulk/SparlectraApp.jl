@@ -3751,12 +3751,47 @@ function _webui_short_circuit_status_tests()
         @test ran(back) == ["$(ratio["name"])=1"]
         @test SparlectraApp._webui_run_switch_positions(back["output_dir"], case) == ["$(line).to=open"]
 
+        # loads and infeeds: the values the run takes as given, set together
+        # with a switch, kept by the next change and given back to the case
+        case14 = scf("sp_case14.scf.json")
+        function unit_box(case, run, name)
+          set = SparlectraApp._webui_run_unit_setpoints(run["output_dir"])
+          found = SparlectraApp._webui_diagram_boxes(SparlectraApp._webui_layout_net(case, ""; setpoints = set), run["output_dir"]; setpoints = set)
+          return set, only(b for b in values(found) if any(v -> startswith(v["name"], name * "."), get(b, "inputs", [])))
+        end
+        given(box) = [(v["label"], v["value"], v["held"]) for v in box["inputs"]]
+        first_run = start(case14)
+        @test given(unit_box(case14, first_run, "36")[2]) == [("P", 6.0, false), ("Q", 2.0, false)]
+        # the slack gives its voltage only, a regulating machine P as well
+        @test given(unit_box(case14, first_run, "32")[2]) == [("voltage setpoint", 1.02, false)]
+        run36 = operate(first_run["run_id"], "unit:36.p=9.5", "unit:41.vm=1.015", "switch:$(first(read_scf_json(case14).data.line).id).to=open")
+        set, box = unit_box(case14, run36, "36")
+        @test set == ["36.p=9.5", "41.vm=1.015"]
+        @test given(box) == [("P", 9.5, true), ("Q", 2.0, false)]
+        @test row(box, "P load at the bus")[3] == "9.500 MW"
+        # the page of that run carries the value to its script
+        page = SparlectraApp.handle_line_diagram(Dict{String,Any}(); run_id = run36["run_id"], output_root = root, case_directory = cases)
+        @test page.status == 200
+        Sparlectra.layout_renderer() === nothing || @test occursin("\"value\":9.5", String(copy(page.body)))
+        bus4 = only(r for r in SparlectraApp._webui_read_result_csv(joinpath(run36["output_dir"], "bus_voltages_complex.csv")) if r["bus"] == "4")
+        @test parse(Float64, bus4["vm_pu"]) ≈ 1.015 atol = 1e-6
+        back = operate(run36["run_id"], "unit:36.p=case")
+        @test unit_box(case14, back, "36")[1] == ["41.vm=1.015"]
+        for bad in ("unit:36.p=x", "unit:36.p=NaN", "unit:36=5")
+          @test SparlectraApp.handle_line_diagram_operate(back["run_id"], Dict("changes" => bad); output_root = root, runner = (args...; kwargs...) -> error("no run may start")).status == 400
+        end
+
         # a CGMES delivery names the changer by its mRID
         first_run = start(cgmes)
         tap = only(boxes(cgmes, first_run)["branch:16"]["taps"])
         held = operate(first_run["run_id"], "tap:$(tap["name"])=2")
         # step 2 of 0.0125 on the from side multiplies the ratio
         @test row(boxes(cgmes, held)["branch:16"], "ratio")[3] == "1.0250"
+        # and a load by the mRID of the load
+        load = first(v["name"] for b in values(boxes(cgmes, held)) for v in get(b, "inputs", []) if v["label"] == "P" && startswith(b["title"], "Load"))
+        moved = operate(held["run_id"], "unit:$(load)=9.5")
+        set, box = unit_box(cgmes, moved, first(rsplit(load, '.'; limit = 2)))
+        @test set == ["$(load)=9.5"] && row(box, "P load at the bus")[3] == "9.500 MW"
 
         # a transformer without a tap changer says so; no step, no run
         case9 = scf("sp_case9.scf.json")
