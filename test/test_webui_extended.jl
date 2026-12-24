@@ -3698,6 +3698,74 @@ function _webui_short_circuit_status_tests()
       SparlectraApp._SWITCH_MEMORY[] = nothing
     end
   end)() end
+  # A tap changer set on the line diagram: the run repeats with it held, a
+  # switch operated after that keeps it, and it goes back to the case.
+  @testset "tap changers on the line diagram" begin (function ()
+    try
+      mktempdir() do dir
+        cases = mkpath(joinpath(dir, "cases"))
+        root = joinpath(dir, "runs")
+        cgmes = joinpath(cases, "sp_case14_cgmes.zip")
+        SparlectraApp._webui_pack_cgmes_demo!(joinpath(pkgdir(SparlectraAdapters), "data", "cgmes_demo", "sp_case14"), cgmes)
+        scf(name) = cp(joinpath(pkgdir(Sparlectra), "data", "scf", name), joinpath(cases, name))
+        results = Any[]
+        runner(req; kwargs...) = (push!(results, SparlectraApp.start_powerflow_run(req; kwargs...)); results[end])
+        function operate(handler, id, form)
+          n = length(results)
+          answer = handler(id, form; output_root = root, case_directory = cases, runner)
+          @test answer.status in (302, 303)
+          finished() = length(results) > n && SparlectraApp._webui_active_job(; states = SparlectraApp._POWERFLOW_WEBUI_BLOCKING_STATES) === nothing
+          @test timedwait(finished, 60.0; pollint = 0.05) === :ok
+          return results[end]
+        end
+        start(case) = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => case, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root, "detailed_result_csv" => true); case_directory = cases)
+        ran(run) = SparlectraApp._webui_run_tap_positions(run["output_dir"])
+        function boxes(case, run)
+          taps = ran(run)
+          return SparlectraApp._webui_diagram_boxes(SparlectraApp._webui_layout_net(case, ""; tap_positions = taps), run["output_dir"]; tap_positions = taps)
+        end
+        row(box, name) = only(r for r in box["rows"] if r[1] == name)
+
+        # sp_case60: branch 72 is a phase shifter that regulates its power
+        case = scf("sp_case60.scf.json")
+        first_run = start(case)
+        box = boxes(case, first_run)["branch:72"]
+        tap = only(t for t in box["taps"] if t["name"] == "131.phase")
+        @test (tap["low"], tap["high"], tap["held"]) == (-12, 12, false)
+        # the step its control ended at, not the one of the case
+        @test row(box, "phase tap")[3] == string(tap["step"]) != "0"
+        @test row(box, "phase tap control")[2] == "automatic"
+        held = operate(SparlectraApp.handle_line_diagram_tap, first_run["run_id"], Dict("changer" => "131.phase", "step" => "4"))
+        @test ran(held) == ["131.phase=4"]
+        box = boxes(case, held)["branch:72"]
+        @test row(box, "phase shift")[3] == "4.00 deg" && row(box, "phase tap")[3] == "4"
+        @test row(box, "phase tap control")[2] == "set by hand"
+        line = first(read_scf_json(case).data.line).id
+        switched = operate(SparlectraApp.handle_line_diagram_switch, held["run_id"], Dict("mrid" => "$(line).to", "position" => "open"))
+        @test ran(switched) == ["131.phase=4"]
+        @test SparlectraApp._webui_run_switch_positions(switched["output_dir"], case) == ["$(line).to=open"]
+        back = operate(SparlectraApp.handle_line_diagram_tap, switched["run_id"], Dict("changer" => "131.phase", "step" => "4", "release" => "true"))
+        @test isempty(ran(back))
+        @test SparlectraApp._webui_run_switch_positions(back["output_dir"], case) == ["$(line).to=open"]
+
+        # a CGMES delivery names the changer by its mRID
+        first_run = start(cgmes)
+        tap = only(boxes(cgmes, first_run)["branch:16"]["taps"])
+        held = operate(SparlectraApp.handle_line_diagram_tap, first_run["run_id"], Dict("changer" => tap["name"], "step" => "2"))
+        # step 2 of 0.0125 on the from side multiplies the ratio
+        @test row(boxes(cgmes, held)["branch:16"], "ratio")[3] == "1.0250"
+
+        # a transformer without a tap changer says so; no step, no run
+        case9 = scf("sp_case9.scf.json")
+        box = SparlectraApp._webui_diagram_boxes(SparlectraApp._webui_layout_net(case9, ""), "")["branch:1"]
+        @test isempty(box["taps"]) && row(box, "tap changer")[2] == "none in the case data"
+        none(args...; kwargs...) = error("no run may start")
+        @test SparlectraApp.handle_line_diagram_tap(held["run_id"], Dict("changer" => tap["name"], "step" => "1.5"); output_root = root, runner = none).status == 400
+      end
+    finally
+      SparlectraApp._SWITCH_MEMORY[] = nothing
+    end
+  end)() end
   @testset "short-circuit status levels on a placeholder machine" begin (function ()
     mktempdir() do dir
       root = joinpath(dir, "out")

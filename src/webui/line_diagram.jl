@@ -17,18 +17,20 @@ _webui_switch_field(path::AbstractString)::String = _webui_is_case_file(path) ? 
 
 # imported nets with a layout, by case path and switch positions; the entry
 # is renewed when the file changes
-const _WEBUI_LAYOUT_NET_CACHE = Dict{Tuple{String,Vector{String}},Tuple{Float64,Net}}()
+const _WEBUI_LAYOUT_NET_CACHE = Dict{Tuple{String,Vector{String},Vector{String}},Tuple{Float64,Net}}()
 const _WEBUI_LAYOUT_NET_CACHE_LOCK = ReentrantLock()
 
-# the net of a case as the power-flow run imports it; `switch_positions`
-# (of a run) when the diagram shows a run that operated switches. The layout
+# the net of a case as the power-flow run imports it; `switch_positions` and
+# `tap_positions` (of a run) when the diagram shows a run that set some. The layout
 # of a case file gets a switch at every branch end.
-function _webui_layout_net(path::AbstractString, config_file::AbstractString; switch_positions::Vector{String} = String[])::Net
+function _webui_layout_net(path::AbstractString, config_file::AbstractString; switch_positions::Vector{String} = String[], tap_positions::Vector{String} = String[])::Net
   stamp = mtime(path)
-  key = (String(path), switch_positions)
+  key = (String(path), switch_positions, tap_positions)
   hit = lock(() -> get(_WEBUI_LAYOUT_NET_CACHE, key, nothing), _WEBUI_LAYOUT_NET_CACHE_LOCK)
   (hit !== nothing && hit[1] == stamp) && return hit[2]
-  overrides = isempty(switch_positions) ? Dict{String,Any}() : Dict{String,Any}(_webui_switch_key(path) => switch_positions)
+  overrides = Dict{String,Any}()
+  isempty(switch_positions) || (overrides[_webui_switch_key(path)] = switch_positions)
+  isempty(tap_positions) || (overrides["model.tap_positions"] = tap_positions)
   cfg = resolve_config(isempty(strip(config_file)) ? DEFAULT_SPARLECTRA_CONFIG_PATH : String(config_file), String(path), overrides).config
   net = _with_kept_documents(() -> import_case(String(path), cfg; run_kind = :powerflow).net, _switch_memory(path))
   _webui_is_case_file(path) && (net.layout = layout_with_branch_switches(net))
@@ -40,15 +42,26 @@ function _webui_layout_net(path::AbstractString, config_file::AbstractString; sw
   return net
 end
 
-# the switch positions of a finished run of the case, from the effective
-# configuration in its folder; empty when the run wrote none or set none
-function _webui_run_switch_positions(output_dir::AbstractString, case_path::AbstractString)::Vector{String}
+# a position list (configuration key `key`) of a finished run, from the
+# effective configuration in its folder; empty when the run wrote none or set
+# none
+function _webui_run_positions(output_dir::AbstractString, key::AbstractString)::Vector{String}
   file = joinpath(String(output_dir), "effective_config.yaml")
   isfile(file) || return String[]
-  name, key = split(_webui_switch_key(case_path), '.')
+  name, entry = split(key, '.')
   section = get(load_yaml_dict(file), name, nothing)
   section isa AbstractDict || return String[]
-  return _config_id_list(get(section, key, nothing))
+  return _config_id_list(get(section, entry, nothing))
+end
+_webui_run_switch_positions(output_dir::AbstractString, case_path::AbstractString)::Vector{String} = _webui_run_positions(output_dir, _webui_switch_key(case_path))
+_webui_run_tap_positions(output_dir::AbstractString)::Vector{String} = _webui_run_positions(output_dir, "model.tap_positions")
+
+# the tap list of a run with one tap changer set to `step`, or without an
+# entry for it (`nothing`: the position of the case, its controller acts)
+function _webui_tap_positions_with(positions::Vector{String}, changer::AbstractString, step::Union{Nothing,Int})::Vector{String}
+  out = String[p for p in positions if strip(first(rsplit(p, '='; limit = 2))) != strip(changer)]
+  step === nothing || push!(out, string(strip(changer), "=", step))
+  return out
 end
 
 # the switch list of a run with one switch set: an entry for the same mRID
@@ -99,7 +112,7 @@ _webui_fmt(x::Real, d::Int) = isnan(x) ? "-" : Printf.format(Printf.Format("%.$(
 _webui_regulated_bus(nd::Node)::Bool = getNodeType(nd) in (Sparlectra.PV, Sparlectra.Slack)
 
 """
-    _webui_diagram_boxes(net, output_dir) -> Dict{String,Dict{String,Any}}
+    _webui_diagram_boxes(net, output_dir; tap_positions) -> Dict{String,Dict{String,Any}}
 
 The content of the value box per drawn element (`"<kind>:<index>"`, a
 switch at a branch end of a case file `"end:<its name>"`): a
@@ -108,11 +121,13 @@ result]`; a row of one cell is a section head (the legs of a three-winding
 transformer). The set values come from the net (the input data of the case),
 only those it holds; the results from the result CSVs of the run in
 `output_dir` (empty without a run): voltage in kV with two decimals, P and Q
-in MW and Mvar with three decimals (kW resolution). A state-estimation run
+in MW and Mvar with three decimals (kW resolution). The box of a transformer
+has its tap changers in `"taps"`: name, range, present step, whether the run
+held it (`tap_positions`) and the ratio and angle at every step. A state-estimation run
 gives the bus results from `se_state.csv` (estimated voltage and injection)
 and the branch flows on the estimated state from `branch_flows.csv`.
 """
-function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String,Dict{String,Any}}
+function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_positions::Vector{String} = String[])::Dict{String,Dict{String,Any}}
   buses = Dict{Int,Dict{String,String}}()
   flows = Dict{Int,Dict{String,String}}()
   # an isolated bus is not part of the solved network; its box shows the
@@ -202,7 +217,32 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
     return rows
   end
 
-  function branch_rows(k::Int; prefix::AbstractString = "")
+  held = Set{String}(strip(first(rsplit(p, '='; limit = 2))) for p in tap_positions)
+  step_text(s) = s === nothing ? "between two steps" : isapprox(s, round(s); atol = 1e-6) ? string(round(Int, s)) : _webui_fmt(s, 2)
+  # the tap changers of transformer k: their rows, and into `taps` what the
+  # form of the box needs. A run gives the step its tap control ended at.
+  function tap_rows!(rows, taps, k::Int, id::AbstractString, prefix::AbstractString)
+    br = net.branchVec[k]
+    changers = tap_changer_positions(net, k; id)
+    isempty(changers) && return push!(rows, [prefix * "tap changer", "none in the case data", ""])
+    r = get(flows, k, nothing)
+    ratio, shift = r === nothing ? (NaN, NaN) : (num(r, "tap_ratio"), num(r, "phase_shift_deg"))
+    ended = isnan(ratio) || isnan(shift) ? nothing : tap_changer_positions(net, k; id, ratio, shift_deg = shift)
+    for (c, ch) in enumerate(changers)
+      label = string(prefix, ch.role === :ratio ? "ratio tap" : "phase tap")
+      push!(rows, [label, string(step_text(ch.step), " (", ch.low, " .. ", ch.high, ")"), ended === nothing ? "" : step_text(ended[c].step)])
+      regulated = any(x -> x.enabled && (ch.role === :ratio ? x.control_ratio : x.control_phase) && find_trafo_branch(net, x.trafo) === br, tap_controllers(net))
+      by_hand = ch.name in held
+      (by_hand || regulated) && push!(rows, [label * " control", by_hand ? "set by hand" : "automatic", ""])
+      isempty(ch.name) && continue
+      shown = ended === nothing ? ch : ended[c]
+      push!(taps, Dict{String,Any}("name" => ch.name, "label" => label, "low" => ch.low, "high" => ch.high, "step" => shown.step === nothing ? ch.neutral : clamp(round(Int, shown.step), ch.low, ch.high), "held" => by_hand,
+        "effect" => [string("ratio ", _webui_fmt(e[1], 4), ", angle ", _webui_fmt(e[2], 2), " deg") for e in shown.effect]))
+    end
+    return rows
+  end
+
+  function branch_rows(k::Int; prefix::AbstractString = "", id::AbstractString = "", taps = Dict{String,Any}[])
     br = net.branchVec[k]
     r = get(flows, k, nothing)
     p = prefix
@@ -215,13 +255,9 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
     (br.sn_MVA === nothing || !isfinite(br.sn_MVA) || br.sn_MVA <= 0.0) || push!(rows, [p * "rating", string(_webui_fmt(br.sn_MVA, 1), " MVA"), ""])
     if br.ratio != 0.0 || br.comp.cTyp === Sparlectra.Trafo
       t = calcBranchRatio(br)
-      push!(rows, [p * "ratio", _webui_fmt(abs(t), 4), ""])
-      push!(rows, [p * "phase shift", string(_webui_fmt(rad2deg(angle(t)), 2), " deg"), ""])
-      w = br.tap_winding
-      if w !== nothing
-        w.taps === nothing || push!(rows, [p * "tap position", string(w.taps.step, " (", w.taps.lowStep, " .. ", w.taps.highStep, ")"), ""])
-        w.phase_taps === nothing || push!(rows, [p * "phase tap position", string(w.phase_taps.step, " (", w.phase_taps.lowStep, " .. ", w.phase_taps.highStep, ")"), ""])
-      end
+      push!(rows, [p * "ratio", _webui_fmt(abs(t), 4), res(r, "tap_ratio", 4, "")])
+      push!(rows, [p * "phase shift", string(_webui_fmt(rad2deg(angle(t)), 2), " deg"), res(r, "phase_shift_deg", 2, " deg")])
+      tap_rows!(rows, taps, k, id, p)
     end
     st = Sparlectra.branch_terminal_state(br)
     push!(rows, [p * "status", st === :closed ? "in service" : st === :open ? "out of service" : st === :open_from ? "open at the from end" : "open at the to end", ""])
@@ -273,14 +309,21 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString)::Dict{String
       boxes[key] = Dict{String,Any}("title" => it.index in isolated ? "Bus $(name) (isolated)" : "Bus $(name)", "rows" => bus_rows(it.index))
     elseif it.kind === :branch
       br = net.branchVec[it.index]
-      boxes[key] = Dict{String,Any}("title" => string(br.ratio != 0.0 || br.comp.cTyp === Sparlectra.Trafo ? "Transformer " : "Line ", name), "rows" => branch_rows(it.index))
+      taps = Dict{String,Any}[]
+      boxes[key] = Dict{String,Any}("title" => string(br.ratio != 0.0 || br.comp.cTyp === Sparlectra.Trafo ? "Transformer " : "Line ", name), "rows" => branch_rows(it.index; id = it.mrid, taps), "taps" => taps)
     elseif it.kind === :transformer3w
       rows = Vector{Vector{String}}()
+      taps = Dict{String,Any}[]
+      # a case file names the legs by their ids; in a CGMES delivery the tap
+      # changer has an mRID of its own
+      ids = split(it.mrid, ',')
       for (n, l) in enumerate(it.legs)
         push!(rows, [string("leg ", n, ": ", net.branchVec[l].comp.cName)])
-        append!(rows, branch_rows(l))
+        before = length(taps)
+        append!(rows, branch_rows(l; id = length(ids) == length(it.legs) ? ids[n] : "", taps))
+        foreach(x -> x["label"] = string("leg ", n, " ", x["label"]), taps[(before + 1):end])
       end
-      boxes[key] = Dict{String,Any}("title" => "Three-winding transformer $(name)", "rows" => rows)
+      boxes[key] = Dict{String,Any}("title" => "Three-winding transformer $(name)", "rows" => rows, "taps" => taps)
     elseif it.kind === :unit
       ps = net.prosumpsVec[it.index]
       b = getPosumerBusIndex(ps)
@@ -433,11 +476,12 @@ end
 # a minimal JSON writer for the page script: strings, vectors and
 # dictionaries; "<" is escaped so no text can close the script element
 _webui_json(s::AbstractString)::String = string("\"", replace(String(s), "\\" => "\\\\", "\"" => "\\\"", "<" => "\\u003c", "\n" => " ", "\r" => " ", "\t" => " "), "\"")
+_webui_json(x::Union{Bool,Integer})::String = string(x)
 _webui_json(v::AbstractVector)::String = string("[", join((_webui_json(x) for x in v), ","), "]")
 _webui_json(d::AbstractDict)::String = string("{", join((string(_webui_json(string(k)), ":", _webui_json(v)) for (k, v) in d), ","), "}")
 
 """
-    render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer, switch_action) -> String
+    render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer, switch_action, tap_action) -> String
 
 The page of the line diagram: a chooser when the layout has more than one
 diagram, the SVG of diagram `diagram` drawn by `renderer` (the renderer
@@ -449,9 +493,10 @@ shown marks its box. All box contents are in the page, nothing is fetched. With 
 (the switch route of a finished run) the box of a switch with a name (its
 mRID, or the id in a case file) shows its position and a button that posts
 the name and the other position there: the run is repeated with that switch operated.
+With `tap_action` the box of a transformer has a form per tap changer that posts a step there.
 Throws `ArgumentError` when no renderer is registered.
 """
-function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, boxes::AbstractDict = Dict{String,Dict{String,Any}}(), has_run::Bool = false, base_query::AbstractString = "", renderer = layout_renderer(), switch_action::AbstractString = "")::String
+function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, boxes::AbstractDict = Dict{String,Dict{String,Any}}(), has_run::Bool = false, base_query::AbstractString = "", renderer = layout_renderer(), switch_action::AbstractString = "", tap_action::AbstractString = "")::String
   renderer === nothing && throw(ArgumentError("render_line_diagram_page: no layout renderer is registered"))
   L = net.layout
   esc = _webui_escape
@@ -483,6 +528,7 @@ body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; 
 .ld-vbox form { margin-top: 6px; }
 .ld-vbox button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; padding: 3px 8px; font: 12px sans-serif; cursor: pointer; }
 .ld-vbox button:hover { border-color: #ffd33d; }
+.ld-vbox input { background: #0b0f14; color: #e6edf3; border: 1px solid #30363d; padding: 3px; font: 12px monospace; width: 5em; margin: 0 4px; }
 </style></head><body>
 <div class="ld-head"><strong>""", esc(title), "</strong> ", chooser, """<span class="ld-note">""", esc(note), """</span></div>
 <div id="ld-svg">""", svg, """</div>
@@ -491,6 +537,7 @@ body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; 
 const B = """, _webui_json(boxes), """;
 const RUN = """, has_run ? "true" : "false", """;
 const SWITCH_URL = """, _webui_json(switch_action), """;
+const TAP_URL = """, _webui_json(tap_action), """;
 // a click opens a box next to the boxes already open: at most four, a fifth
 // closes the oldest; a second click on an element already shown marks its box
 const MAX_BOXES = 4;
@@ -534,6 +581,41 @@ function switchForm(el) {
   wrap.appendChild(f);
   return wrap;
 }
+// one tap changer of a transformer: the step with - and + and its effect on
+// ratio and angle; the button repeats the run with the changer held there
+function tapForm(tap) {
+  const f = document.createElement('form');
+  f.method = 'post';
+  f.action = TAP_URL;
+  const name = document.createElement('input');
+  name.type = 'hidden'; name.name = 'changer'; name.value = tap.name;
+  const step = document.createElement('input');
+  step.type = 'number'; step.name = 'step'; step.required = true;
+  step.min = tap.low; step.max = tap.high; step.step = 1; step.value = tap.step;
+  const effect = cell('div', '');
+  function show() { effect.textContent = tap.effect[Number(step.value) - tap.low] || 'outside ' + tap.low + ' .. ' + tap.high; }
+  function move(d) {
+    const b = cell('button', d < 0 ? '-' : '+');
+    b.type = 'button';
+    b.addEventListener('click', function () {
+      step.value = Math.min(tap.high, Math.max(tap.low, Number(step.value) + d));
+      show();
+    });
+    return b;
+  }
+  step.addEventListener('input', show);
+  show();
+  const set = cell('button', 'Set and recompute');
+  set.type = 'submit';
+  f.append(name, cell('span', tap.label + ' '), move(-1), step, move(1), ' ', set);
+  if (tap.held) {
+    const back = cell('button', 'Back to the case');
+    back.type = 'submit'; back.name = 'release'; back.value = 'true'; back.formNoValidate = true;
+    f.append(' ', back);
+  }
+  f.appendChild(effect);
+  return f;
+}
 function openBox(key, el) {
   const known = shown.find(function (b) { return b.key === key; });
   if (known) {
@@ -573,6 +655,7 @@ function openBox(key, el) {
     div.appendChild(tab);
   }
   if (el.getAttribute('data-mrid')) { div.appendChild(switchForm(el)); }
+  if (TAP_URL) { (box.taps || []).forEach(function (t) { div.appendChild(tapForm(t)); }); }
   row.appendChild(div);
   const b = {key: key, el: el, div: div};
   close.addEventListener('click', function (ev) { ev.preventDefault(); closeBox(b); });
@@ -594,8 +677,8 @@ end
 
 The line diagram of the case `query["casefile"]`, or with `run_id` of the
 case of that run with its values; a finished run is drawn with the switch
-positions it ran with, and its switches can be operated (see
-`handle_line_diagram_switch`). Without a registered layout renderer the
+and tap positions it ran with, and its switches and tap changers can be
+operated (see `handle_line_diagram_switch`, `handle_line_diagram_tap`). Without a registered layout renderer the
 page of the info box (the buttons open the box in place; this answers a
 bookmarked or typed address); for a case without a layout a page that says
 so.
@@ -626,13 +709,15 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
   message(msg) = _webui_html(string("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Line diagram</title></head><body style=\"font-family:sans-serif\"><p>", _webui_escape(msg), "</p></body></html>"); status = 404)
   (isempty(case_path) || !(isfile(case_path) || isdir(case_path))) && return message(isempty(run_id) ? _webui_case_not_found_message(String(get(query, "casefile", "")), searched) : "Case not found: $(case_path)")
   positions = isempty(output_dir) ? String[] : _webui_run_switch_positions(output_dir, case_path)
-  net = _webui_layout_net(case_path, config_file; switch_positions = positions)
+  taps = isempty(output_dir) ? String[] : _webui_run_tap_positions(output_dir)
+  net = _webui_layout_net(case_path, config_file; switch_positions = positions, tap_positions = taps)
   net.layout === nothing && return message("The case $(basename(case_path)) has no diagram layout. A CGMES delivery with a DL profile or an SCF file with a sparlectra.layout block has one; an SCF file written by another program has none.")
   diagram = something(tryparse(Int, String(get(query, "diagram", "1"))), 1)
   1 <= diagram <= length(net.layout.diagrams) || (diagram = 1)
-  boxes = _webui_diagram_boxes(net, output_dir)
+  boxes = _webui_diagram_boxes(net, output_dir; tap_positions = taps)
   switch_action = (!isempty(run_id) && finished) ? "/powerflow/result/$(_webui_urlencode(run_id))/switch" : ""
-  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer, switch_action))
+  tap_action = isempty(switch_action) ? "" : "/powerflow/result/$(_webui_urlencode(run_id))/tap"
+  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer, switch_action, tap_action))
 end
 
 """
@@ -648,22 +733,49 @@ page of the new run, whose line diagram shows the switch in its new
 position. Refused while a run is active; the run itself refuses a switch the
 case does not have.
 """
-function handle_line_diagram_switch(run_id::AbstractString, form::AbstractDict; output_root::AbstractString, application_root::AbstractString = _webui_application_root(), case_directory = nothing, runner = start_powerflow_run, operation_log::AbstractString = output_root)::SparlectraWebUIResponse
-  run_id = basename(String(run_id))
-  _safe_powerflow_run_id(run_id) || return _webui_html(render_webui_error(400, "Unsafe run id."); status = 400)
+function handle_line_diagram_switch(run_id::AbstractString, form::AbstractDict; kwargs...)::SparlectraWebUIResponse
   mrid = strip(String(something(_webui_form_value(form, "mrid", ""), "")))
   position = lowercase(strip(String(something(_webui_form_value(form, "position", ""), ""))))
   (isempty(mrid) || !(position in ("open", "closed"))) && return _webui_html(render_webui_error(400, "A switch needs its name and the position open or closed."); status = 400)
+  return _webui_repeat_operated(run_id, "switch", (switches, taps) -> (_webui_switch_positions_with(switches, mrid, position == "open"), taps); detail = "$(mrid)=$(position)", kwargs...)
+end
+
+"""
+    handle_line_diagram_tap(run_id, form; output_root, application_root, case_directory, runner, operation_log) -> SparlectraWebUIResponse
+
+POST /powerflow/result/<run_id>/tap, the form in the box of a transformer on
+the line diagram of a finished run: the tap changer `form["changer"]` is held
+at `form["step"]`, or goes back to the case (its position there, its
+controller acts again) with `form["release"]`. The run is repeated as for a
+switch, with the tap positions it ran with plus this one
+(`model.tap_positions`).
+"""
+function handle_line_diagram_tap(run_id::AbstractString, form::AbstractDict; kwargs...)::SparlectraWebUIResponse
+  changer = strip(String(something(_webui_form_value(form, "changer", ""), "")))
+  release = _webui_form_value(form, "release", "") == "true"
+  step = tryparse(Int, strip(String(something(_webui_form_value(form, "step", ""), ""))))
+  (isempty(changer) || (step === nothing && !release)) && return _webui_html(render_webui_error(400, "A tap changer needs its name and a whole step."); status = 400)
+  release && (step = nothing)
+  return _webui_repeat_operated(run_id, "tap", (switches, taps) -> (switches, _webui_tap_positions_with(taps, changer, step)); detail = "$(changer)=$(something(step, "case"))", kwargs...)
+end
+
+# repeat a finished run with its settings and the switch and tap positions
+# `change(switches, taps)` makes of those it ran with; `what` (switch or tap)
+# names the route and the log entry
+function _webui_repeat_operated(run_id::AbstractString, what::AbstractString, change; detail::AbstractString, output_root::AbstractString, application_root::AbstractString = _webui_application_root(), case_directory = nothing, runner = start_powerflow_run, operation_log::AbstractString = output_root)::SparlectraWebUIResponse
+  run_id = basename(String(run_id))
+  _safe_powerflow_run_id(run_id) || return _webui_html(render_webui_error(400, "Unsafe run id."); status = 400)
   result = get_powerflow_result(run_id)
   outdir = String(something(get(result, "output_dir", nothing), ""))
   isdir(outdir) || return _webui_html(render_webui_error(404, "The folder of run $(run_id) is not available any more."); status = 404)
-  _webui_active_job(; states = _POWERFLOW_WEBUI_BLOCKING_STATES) === nothing || return _webui_html(render_webui_error(409, "A run is active; operate the switch when it has finished."); status = 409)
+  _webui_active_job(; states = _POWERFLOW_WEBUI_BLOCKING_STATES) === nothing || return _webui_html(render_webui_error(409, "A run is active; operate the $(what) when it has finished."); status = 409)
   case_path = String(something(get(result, "resolved_casefile", nothing), get(result, "casefile", nothing), ""))
-  positions = _webui_switch_positions_with(_webui_run_switch_positions(outdir, case_path), mrid, position == "open")
+  switches, taps = change(_webui_run_switch_positions(outdir, case_path), _webui_run_tap_positions(outdir))
   rerun = Dict{String,Any}(k => v for (k, v) in _webui_run_repeat_fields(result))
-  rerun[_webui_switch_field(case_path)] = join(positions, "; ")
+  rerun[_webui_switch_field(case_path)] = join(switches, "; ")
+  rerun["model_tap_positions"] = join(taps, "; ")
   started = handle_powerflow_run(rerun; default_output_root = output_root, application_root, case_directory, runner, operation_log)
-  record_webui_operation!(operation_log, "line_diagram_switch"; route = "/powerflow/result/$(run_id)/switch", method = "POST", user_action = true, run_id = run_id, mrid = mrid, position = position, new_run_id = get(started, "run_id", nothing), message = get(started, "message", nothing))
+  record_webui_operation!(operation_log, "line_diagram_$(what)"; route = "/powerflow/result/$(run_id)/$(what)", method = "POST", user_action = true, run_id = run_id, detail = detail, new_run_id = get(started, "run_id", nothing), message = get(started, "message", nothing))
   if haskey(started, "run_id") && !haskey(started, "reason")
     return _webui_redirect("/powerflow/result/$(_webui_urlencode(started["run_id"]))")
   end

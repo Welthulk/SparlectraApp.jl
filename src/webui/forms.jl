@@ -69,9 +69,10 @@ function _webui_casefile_options(application_root::AbstractString)::Vector{Strin
 end
 
 """
-    _webui_bundled_scf_options(application_root) -> Vector{String}
+    _webui_bundled_case_options(application_root) -> Vector{String}
 
-The shipped cases under `data/scf` (every `.scf.json`: the `sp_*` demo
+Every shipped case: the MATPOWER cases under `data/mpower`, the UCTE and DTF
+demo files, the cases under `data/scf` (every `.scf.json`: the `sp_*` demo
 cases, the PST format fixture, and since 0.12.5 the feeder and Q-limit
 example cases), every SCF time series under `data/qsts` (since 0.60.0,
 recognized by its content), the plain power-grid-model files under `data/PGM`
@@ -81,7 +82,7 @@ chooser regardless of the cache directory and staged into the cache on
 first use
 ([`_webui_stage_bundled_case!`](@ref)).
 """
-function _webui_bundled_scf_options(application_root::AbstractString)::Vector{String}
+function _webui_bundled_case_options(application_root::AbstractString)::Vector{String}
   names = String[]
   scf_dir = _webui_data_dir(application_root, "scf")
   isdir(scf_dir) && append!(names, [name for name in readdir(scf_dir) if endswith(lowercase(name), ".scf.json")])
@@ -98,8 +99,17 @@ function _webui_bundled_scf_options(application_root::AbstractString)::Vector{St
   # the PowSyBl demo networks, one IIDM file each
   powsybl_dir = _webui_data_dir(application_root, "powsybl")
   isdir(powsybl_dir) && append!(names, [name for name in readdir(powsybl_dir) if isfile(joinpath(powsybl_dir, name)) && endswith(lowercase(name), ".xiidm")])
-  return sort!(names; by = lowercase)
+  # the MATPOWER cases (not the precompile workloads), the UCTE and the DTF demo
+  for (sub, ending) in (("mpower", ".m"), ("ucte_demo", ".uct"), ("dtf_demo", ".dat"))
+    dir = _webui_data_dir(application_root, sub)
+    isdir(dir) && append!(names, [name for name in readdir(dir) if endswith(lowercase(name), ending) && !startswith(name, "warmup_")])
+  end
+  return sort!(names; by = _webui_case_order)
 end
+
+# order of case names in the chooser: digits compare as numbers, so
+# sp_case14 stands before sp_case118
+_webui_case_order(name::AbstractString)::String = replace(lowercase(name), r"\d+" => d -> lpad(d, 12, '0'))
 
 const _WEBUI_CGMES_DEMO_SUFFIX = "_cgmes.zip"
 _webui_cgmes_demo_zip_name(case::AbstractString)::String = string(case, _WEBUI_CGMES_DEMO_SUFFIX)
@@ -146,7 +156,7 @@ const _WEBUI_SHIPPED_HASHES_FILE = joinpath("data", "shipped_hashes.toml")
 # SparlectraAdapters (data/cgmes_demo, packed as <case>_cgmes.zip). The case
 # lookup, staging, the shipped-copy refresh and the hash list of
 # tools/build_demo_cases.jl in Sparlectra use these folders.
-const _WEBUI_SHIPPED_CASE_DIRS = ["mpower", "scf", "qsts", "PGM", "powsybl"]
+const _WEBUI_SHIPPED_CASE_DIRS = ["mpower", "scf", "qsts", "PGM", "powsybl", "ucte_demo", "dtf_demo"]
 # the directories a shipped file is copied from: the case folders and
 # data/webui with the warmup workloads of the provisioning
 const _WEBUI_SHIPPED_SOURCE_DIRS = vcat(_WEBUI_SHIPPED_CASE_DIRS, ["webui"])
@@ -1245,7 +1255,7 @@ function _webui_normalize_case_profile_form_value(field::AbstractString, value)
   # the PowSyBl slack list and the switch positions are YAML lists in
   # the configuration and one semicolon-separated text in the form (the
   # reader takes both spellings)
-  if String(field) in ("powsybl_import_slack_ids", "cgmes_switch_positions", "model_switch_positions") && value isa AbstractVector
+  if String(field) in ("powsybl_import_slack_ids", "cgmes_switch_positions", "model_switch_positions", "model_tap_positions") && value isa AbstractVector
     return join((strip(string(v)) for v in value), "; ")
   end
   type = get(_WEBUI_CASE_PROFILE_FIELD_TYPES, String(field), String)

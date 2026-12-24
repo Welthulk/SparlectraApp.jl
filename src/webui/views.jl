@@ -1128,7 +1128,8 @@ function _webui_case_context(;
   # the shipped cases (data/scf, data/PGM, ...) are always offered; they are
   # read where the package ships them, a copy goes to the user's folder only
   # when something is saved next to one
-  casefiles = sort!(unique!(vcat(casefiles, _webui_bundled_scf_options(application_root))); by = lowercase)
+  shipped_casefiles = _webui_bundled_case_options(application_root)
+  casefiles = sort!(unique!(vcat(casefiles, shipped_casefiles)); by = _webui_case_order)
   # without a case folder of the caller the pages use the user case folder
   # below the output root, as the handlers do; the shipped data/mpower of
   # the package is read only and never a case folder (the case list resolved
@@ -1222,7 +1223,7 @@ function _webui_case_context(;
   # does not fit the file would otherwise split the two.
   case_frequency, frequency_usable = _webui_case_frequency_state(effective_case_value, effective_case_directory; application_root)
   frequency_applies = frequency_usable && case_frequency === nothing
-  return (; profile_values, profile_path, profile_notice, case_file_notice, case_format_notice, casefiles, effective_case_directory, for002_candidates, existing_value, manual_value, effective_case_value, format_hint, case_format_value, dat_case_assistance, sc_state, scen_is_scf, qsts_state, option_format, frequency_applies, case_frequency)
+  return (; profile_values, profile_path, profile_notice, case_file_notice, case_format_notice, casefiles, shipped_casefiles, effective_case_directory, for002_candidates, existing_value, manual_value, effective_case_value, format_hint, case_format_value, dat_case_assistance, sc_state, scen_is_scf, qsts_state, option_format, frequency_applies, case_frequency)
 end
 
 # The case format that decides which format-bound options a page renders:
@@ -1445,8 +1446,10 @@ document.addEventListener('DOMContentLoaded', function () {
       caseComboboxList.hidden = !open;
       caseInput.setAttribute('aria-expanded', open ? 'true' : 'false');
     };
+    const caseComboboxGroups = caseComboboxList === null ? [] : Array.prototype.slice.call(caseComboboxList.querySelectorAll('.case-combobox-group'));
     const filterCaseList = function (filterText) {
       const needle = String(filterText).trim().toLowerCase();
+      caseComboboxGroups.forEach(function (item) { item.hidden = needle !== ''; });
       caseComboboxOptions.forEach(function (item) {
         item.hidden = needle !== '' && item.getAttribute('data-case-option').toLowerCase().indexOf(needle) === -1;
         item.classList.remove('active');
@@ -1639,7 +1642,8 @@ const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
 # model.bus_shunt_model in the MATPOWER, DTF and CGMES constructors (an SCF
 # file records the model of each shunt); model.tap_changer_model in the
 # MATPOWER and DTF builds; cgmes_import.* and powsybl_import.* in their own
-# adapters; model.switch_positions only in the SCF build; the DTF outage run fields only on the DTF branch of the run
+# adapters; model.switch_positions only in the SCF build,
+# model.tap_positions there and in the CGMES import; the DTF outage run fields only on the DTF branch of the run
 # (api/run_api.jl); the QSTS mode of the Runs page only on an SCF time
 # series (api/run_qsts_service.jl). matpower_export.write_solution and the MATPOWER export
 # artifact act on every format. The system frequency renders for every
@@ -1655,6 +1659,7 @@ const _WEBUI_FIELD_CASE_FORMATS = Dict{String,Vector{Symbol}}(
   "cgmes_area_source" => [:cgmes],
   "cgmes_switch_positions" => [:cgmes],
   "model_switch_positions" => [:scf],
+  "model_tap_positions" => [:scf, :cgmes],
   "powsybl_import_hvdc_mode" => [:powsybl],
   "powsybl_import_remote_regulation" => [:powsybl],
   "powsybl_import_multi_slack" => [:powsybl],
@@ -1851,17 +1856,18 @@ function _webui_system_frequency_html(profile_values; applies::Bool = true, file
     "<label", applies ? "" : " class=\"disabled\"", ">", _webui_field_label(field, "System frequency"),
     "<select id=\"", field, "\" name=\"", field, "\"", applies ? "" : " disabled", ">", opts, "</select></label>",
     "<p class=\"field-hint span-2\">", hint, stored, "</p>",
-    _webui_field_applies("model_switch_positions", option_format) ? _webui_model_switch_positions_html(profile_values) : "",
+    _webui_field_applies("model_switch_positions", option_format) ? _webui_model_positions_html(profile_values, "model_switch_positions", "Switch positions", "12=open; 34.from=open") : "",
+    _webui_field_applies("model_tap_positions", option_format) ? _webui_model_positions_html(profile_values, "model_tap_positions", "Tap positions", option_format === :cgmes ? "mRID of the tap changer=3" : "12.ratio=3; 12.phase=-2") : "",
     "</fieldset>")
 end
 
-# model.switch_positions of a case file; the line diagram of a run writes
-# its own list per run, this one is stored with the case
-function _webui_model_switch_positions_html(profile_values)::String
-  field = "model_switch_positions"
+# a position list of the case (model.switch_positions, model.tap_positions);
+# the line diagram of a run writes its own list per run, this one is stored
+# with the case
+function _webui_model_positions_html(profile_values, field::AbstractString, label::AbstractString, placeholder::AbstractString)::String
   value = _webui_input_value(profile_values, field, _webui_option_default(field))
-  return string("<label>", _webui_field_label(field, "Switch positions"),
-    "<input name=\"", field, "\" type=\"text\" placeholder=\"12=open; 34.from=open\" value=\"", _webui_escape(string(value)), "\"></label>")
+  return string("<label>", _webui_field_label(field, label),
+    "<input name=\"", field, "\" type=\"text\" placeholder=\"", _webui_escape(placeholder), "\" value=\"", _webui_escape(string(value)), "\"></label>")
 end
 
 """
@@ -1912,11 +1918,16 @@ function render_case_page(;
   import_html = isempty(strip(import_message)) && isempty(download_html) ? "" : "<div class=\"alert info case-import-result\" role=\"status\">$(_webui_escape(import_message))$(download_html)</div>"
   dtf_details_attrs = dat_case_assistance ? " class=\"span-2 dtf-internal-section is-dat-selected\" open" : " class=\"span-2 dtf-internal-section\""
   dat_hint_html = dat_case_assistance ? "<p id=\"dtf-dat-format-hint\" class=\"field-hint dat-format-hint span-2\" role=\"status\"><strong>.DAT selected:</strong> using internal DTF diagnostics.</p>" : "<p id=\"dtf-dat-format-hint\" class=\"field-hint dat-format-hint span-2\" role=\"status\" hidden></p>"
-  case_options = join((begin
+  case_option(casefile) = begin
     has_settings = isfile(_webui_case_settings_path(output_root, casefile; case_directory = effective_case_directory))
     label = has_settings ? "$(casefile) ★" : casefile
     "<li role=\"option\" data-case-option=\"$(_webui_escape(casefile))\" title=\"Right-click to delete this case from the case directory\">$(_webui_escape(label))</li>"
-  end for casefile in ctx.casefiles), "")
+  end
+  # the shipped cases first, under a heading of their own: a user folder with
+  # many downloads would bury them
+  shipped = Set{String}(ctx.shipped_casefiles)
+  case_group(title, names) = isempty(names) ? "" : string("<li class=\"case-combobox-group\" role=\"presentation\">", title, "</li>", join(case_option(n) for n in names))
+  case_options = string(case_group("Shipped cases", [n for n in ctx.casefiles if n in shipped]), case_group("Own and downloaded cases", [n for n in ctx.casefiles if !(n in shipped)]))
   case_input = "<span class=\"case-combobox\" data-case-combobox><input id=\"casefile\" name=\"casefile\" autocomplete=\"off\" spellcheck=\"false\" role=\"combobox\" aria-expanded=\"false\" aria-controls=\"case-combobox-list\" data-case-settings-reload=\"true\" value=\"$(_webui_escape(effective_case_value))\" placeholder=\"case14.m or /path/to/FOR001.DAT\" data-format-hint=\"$(ctx.format_hint)\"><button type=\"button\" id=\"case-combobox-toggle\" class=\"case-combobox-toggle\" aria-label=\"Show available cases\" tabindex=\"-1\">&#9662;</button><ul id=\"case-combobox-list\" class=\"case-combobox-list\" role=\"listbox\" hidden>$(case_options)</ul></span>"
   config_default = isempty(selected_config_file) ? DEFAULT_SPARLECTRA_CONFIG_PATH : selected_config_file
   info_menu = _webui_powerflow_info_menu(; output_root, config_file = config_default, case_directory = effective_case_directory, operation_log)
