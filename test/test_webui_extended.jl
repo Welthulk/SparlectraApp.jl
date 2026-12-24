@@ -3484,8 +3484,11 @@ function _webui_short_circuit_status_tests()
       register_layout_renderer!(stub)
       @test layout_renderer() === stub
       mktempdir() do dir
-        src = joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json")
-        doc = Sparlectra.scf_json_parse(read(src, String))
+        doc = Sparlectra.scf_json_parse(read(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), String))
+        # the same case without its diagram
+        delete!(doc["sparlectra"], "layout")
+        src = joinpath(dir, "c5_plain.scf.json")
+        write(src, Sparlectra.scf_json_string(doc))
         doc["sparlectra"]["layout"] = Dict{String,Any}("layout_version" => 1, "orientation" => "y_down", "diagrams" => Any[Dict{String,Any}("name" => "hand", "items" => Any[
           Dict{String,Any}("kind" => "node", "id" => 1, "points" => Any[Any[0.0, 0.0], Any[0.0, 10.0]]),
           Dict{String,Any}("kind" => "node", "id" => 2, "points" => Any[Any[100.0, 0.0], Any[100.0, 10.0]]),
@@ -3536,7 +3539,7 @@ function _webui_short_circuit_status_tests()
         # gets a message that names every place searched
         user_cases = SparlectraApp.default_webui_case_cache_dir(out)
         shipped = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=sp_case5.scf.json"; output_root = out)
-        @test shipped.status == 404 && occursin("has no diagram layout", String(copy(shipped.body)))
+        @test shipped.status == 200 && occursin("data-kind=\"node\"", String(copy(shipped.body)))
         @test !isfile(joinpath(user_cases, "sp_case5.scf.json"))
         nowhere = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram?casefile=sp_nowhere.scf.json"; output_root = out).body))
         @test occursin("Case not found: sp_nowhere.scf.json (searched: ", nowhere)
@@ -3564,7 +3567,7 @@ function _webui_short_circuit_status_tests()
           @test occursin(note, body) && occursin(doclink, body)
           @test !occursin("data-kind=", body)
         end
-        @test length(calls) == 2
+        @test length(calls) == 3
         @test_throws ArgumentError SparlectraApp.render_line_diagram_page(redirect_stdout(() -> Sparlectra.importSCF(f), devnull); title = "x")
         register_layout_renderer!(stub)
         net = redirect_stdout(() -> Sparlectra.importSCF(f), devnull)
