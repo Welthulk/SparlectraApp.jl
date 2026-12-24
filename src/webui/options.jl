@@ -183,6 +183,8 @@ const WEBUI_OPTION_SPECS = WebUIOptionSpec[
   WebUIOptionSpec("model.switch_positions", "model_switch_positions", String, :text, "", (), :expert, :case, true),
   # the tap changers held at a step, "12.phase=-3" or "<mRID>=2"
   WebUIOptionSpec("model.tap_positions", "model_tap_positions", String, :text, "", (), :expert, :case, true),
+  # powers and voltage setpoints of loads and infeeds, "36.p=8.5"
+  WebUIOptionSpec("model.unit_setpoints", "model_unit_setpoints", String, :text, "", (), :expert, :case, true),
   # the system frequency, for every case format (Case page, own section);
   # the configuration takes any positive value, the form offers 50 and 60.
   # :expert by the visibility rule above (no workshop sets it, the template

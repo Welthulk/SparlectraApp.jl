@@ -1643,7 +1643,7 @@ const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
 # file records the model of each shunt); model.tap_changer_model in the
 # MATPOWER and DTF builds; cgmes_import.* and powsybl_import.* in their own
 # adapters; model.switch_positions only in the SCF build,
-# model.tap_positions there and in the CGMES import; the DTF outage run fields only on the DTF branch of the run
+# model.tap_positions and model.unit_setpoints there and in the CGMES import; the DTF outage run fields only on the DTF branch of the run
 # (api/run_api.jl); the QSTS mode of the Runs page only on an SCF time
 # series (api/run_qsts_service.jl). matpower_export.write_solution and the MATPOWER export
 # artifact act on every format. The system frequency renders for every
@@ -1660,6 +1660,7 @@ const _WEBUI_FIELD_CASE_FORMATS = Dict{String,Vector{Symbol}}(
   "cgmes_switch_positions" => [:cgmes],
   "model_switch_positions" => [:scf],
   "model_tap_positions" => [:scf, :cgmes],
+  "model_unit_setpoints" => [:scf, :cgmes],
   "powsybl_import_hvdc_mode" => [:powsybl],
   "powsybl_import_remote_regulation" => [:powsybl],
   "powsybl_import_multi_slack" => [:powsybl],
@@ -1858,10 +1859,12 @@ function _webui_system_frequency_html(profile_values; applies::Bool = true, file
     "<p class=\"field-hint span-2\">", hint, stored, "</p>",
     _webui_field_applies("model_switch_positions", option_format) ? _webui_model_positions_html(profile_values, "model_switch_positions", "Switch positions", "12=open; 34.from=open") : "",
     _webui_field_applies("model_tap_positions", option_format) ? _webui_model_positions_html(profile_values, "model_tap_positions", "Tap positions", option_format === :cgmes ? "mRID of the tap changer=3" : "12.ratio=3; 12.phase=-2") : "",
+    _webui_field_applies("model_unit_setpoints", option_format) ? _webui_model_positions_html(profile_values, "model_unit_setpoints", "Loads and infeeds", option_format === :cgmes ? "mRID of the load.p=8.5" : "36.p=8.5; 36.q=2; 41.vm=1.02") : "",
     "</fieldset>")
 end
 
-# a position list of the case (model.switch_positions, model.tap_positions);
+# a list of the case (model.switch_positions, model.tap_positions,
+# model.unit_setpoints);
 # the line diagram of a run writes its own list per run, this one is stored
 # with the case
 function _webui_model_positions_html(profile_values, field::AbstractString, label::AbstractString, placeholder::AbstractString)::String
