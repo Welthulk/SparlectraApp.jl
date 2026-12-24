@@ -3628,8 +3628,9 @@ function _webui_short_circuit_status_tests()
         # a request without a valid position starts no run, a run without
         # its folder neither
         none(args...; kwargs...) = error("no run may start")
-        @test SparlectraApp.handle_line_diagram_switch(run_id, Dict("mrid" => "_SW1", "position" => "half"); output_root = dir, runner = none).status == 400
-        @test SparlectraApp.handle_line_diagram_switch("missing_run", Dict("mrid" => "_SW1", "position" => "open"); output_root = dir, runner = none).status == 404
+        @test SparlectraApp.handle_line_diagram_operate(run_id, Dict("changes" => "switch:_SW2=open\nswitch:_SW1=half"); output_root = dir, runner = none).status == 400
+        @test SparlectraApp.handle_line_diagram_operate(run_id, Dict("changes" => ""); output_root = dir, runner = none).status == 400
+        @test SparlectraApp.handle_line_diagram_operate("missing_run", Dict("changes" => "switch:_SW1=open"); output_root = dir, runner = none).status == 404
       end
     finally
       # the slot is process-wide; the next testset finds it as before, and
@@ -3665,7 +3666,7 @@ function _webui_short_circuit_status_tests()
           @test run["status"] == "succeeded"
           function operate(id, position)
             n = length(results)
-            answer = SparlectraApp.handle_line_diagram_switch(id, Dict("mrid" => switch, "position" => position); output_root = root, case_directory = cases, runner)
+            answer = SparlectraApp.handle_line_diagram_operate(id, Dict("changes" => "switch:$(switch)=$(position)"); output_root = root, case_directory = cases, runner)
             finished() = length(results) > n && SparlectraApp._webui_active_job(; states = SparlectraApp._POWERFLOW_WEBUI_BLOCKING_STATES) === nothing
             @test timedwait(finished, 60.0; pollint = 0.05) === :ok
             return answer
@@ -3710,9 +3711,9 @@ function _webui_short_circuit_status_tests()
         scf(name) = cp(joinpath(pkgdir(Sparlectra), "data", "scf", name), joinpath(cases, name))
         results = Any[]
         runner(req; kwargs...) = (push!(results, SparlectraApp.start_powerflow_run(req; kwargs...)); results[end])
-        function operate(handler, id, form)
+        function operate(id, changes...)
           n = length(results)
-          answer = handler(id, form; output_root = root, case_directory = cases, runner)
+          answer = SparlectraApp.handle_line_diagram_operate(id, Dict("changes" => join(changes, "\n")); output_root = root, case_directory = cases, runner)
           @test answer.status in (302, 303)
           finished() = length(results) > n && SparlectraApp._webui_active_job(; states = SparlectraApp._POWERFLOW_WEBUI_BLOCKING_STATES) === nothing
           @test timedwait(finished, 60.0; pollint = 0.05) === :ok
@@ -3735,23 +3736,25 @@ function _webui_short_circuit_status_tests()
         # the step its control ended at, not the one of the case
         @test row(box, "phase tap")[3] == string(tap["step"]) != "0"
         @test row(box, "phase tap control")[2] == "automatic"
-        held = operate(SparlectraApp.handle_line_diagram_tap, first_run["run_id"], Dict("changer" => "131.phase", "step" => "4"))
+        held = operate(first_run["run_id"], "tap:131.phase=4")
         @test ran(held) == ["131.phase=4"]
         box = boxes(case, held)["branch:72"]
         @test row(box, "phase shift")[3] == "4.00 deg" && row(box, "phase tap")[3] == "4"
         @test row(box, "phase tap control")[2] == "set by hand"
         line = first(read_scf_json(case).data.line).id
-        switched = operate(SparlectraApp.handle_line_diagram_switch, held["run_id"], Dict("mrid" => "$(line).to", "position" => "open"))
-        @test ran(switched) == ["131.phase=4"]
+        # several changes in one run; the phase step set before stays
+        ratio = first(t for b in values(boxes(case, held)) for t in get(b, "taps", []) if endswith(t["name"], ".ratio") && t["low"] <= 1 <= t["high"])
+        switched = operate(held["run_id"], "switch:$(line).to=open", "tap:$(ratio["name"])=1")
+        @test ran(switched) == ["131.phase=4", "$(ratio["name"])=1"]
         @test SparlectraApp._webui_run_switch_positions(switched["output_dir"], case) == ["$(line).to=open"]
-        back = operate(SparlectraApp.handle_line_diagram_tap, switched["run_id"], Dict("changer" => "131.phase", "step" => "4", "release" => "true"))
-        @test isempty(ran(back))
+        back = operate(switched["run_id"], "tap:131.phase=case")
+        @test ran(back) == ["$(ratio["name"])=1"]
         @test SparlectraApp._webui_run_switch_positions(back["output_dir"], case) == ["$(line).to=open"]
 
         # a CGMES delivery names the changer by its mRID
         first_run = start(cgmes)
         tap = only(boxes(cgmes, first_run)["branch:16"]["taps"])
-        held = operate(SparlectraApp.handle_line_diagram_tap, first_run["run_id"], Dict("changer" => tap["name"], "step" => "2"))
+        held = operate(first_run["run_id"], "tap:$(tap["name"])=2")
         # step 2 of 0.0125 on the from side multiplies the ratio
         @test row(boxes(cgmes, held)["branch:16"], "ratio")[3] == "1.0250"
 
@@ -3760,7 +3763,7 @@ function _webui_short_circuit_status_tests()
         box = SparlectraApp._webui_diagram_boxes(SparlectraApp._webui_layout_net(case9, ""), "")["branch:1"]
         @test isempty(box["taps"]) && row(box, "tap changer")[2] == "none in the case data"
         none(args...; kwargs...) = error("no run may start")
-        @test SparlectraApp.handle_line_diagram_tap(held["run_id"], Dict("changer" => tap["name"], "step" => "1.5"); output_root = root, runner = none).status == 400
+        @test SparlectraApp.handle_line_diagram_operate(held["run_id"], Dict("changes" => "tap:$(tap["name"])=1.5"); output_root = root, runner = none).status == 400
       end
     finally
       SparlectraApp._SWITCH_MEMORY[] = nothing
