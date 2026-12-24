@@ -685,11 +685,14 @@ function _run_sparlectra_api_body(
   # is rewritten with the used values after the import
   import_input_config = config
   run_start_config = Ref{SparlectraConfig}(config)
+  switch_memory = _switch_memory(case_path)
   run_start_reason = Ref("power_flow.flatstart: true switches the start projection, the DC seed, the start modes and the ratio profile off for this run (run.log names them)")
   if detected_case_format === :cgmes
     cgmes_cfg = config.cgmes
     imported_cgmes = try
-      import_case(case_path, config; requested_format = :cgmes, name = basename(case_path), phase_callback = phase -> emit_phase(phase))
+      _with_kept_documents(switch_memory) do
+        import_case(case_path, config; requested_format = :cgmes, name = basename(case_path), phase_callback = phase -> emit_phase(phase))
+      end
     catch err
       message = sprint(showerror, err)
       # The typed import error carries the full importFailureAnalysis report
@@ -788,9 +791,11 @@ function _run_sparlectra_api_body(
           println(io, "  ", m)
         end
         _write_resolved_q_limit_options(io, qlimit_metadata)
-        _capture_run_output(io; live = config.output.console_live) do
-          _run_sparlectra(net = cgmes_result.net, config = cgmes_run_config, performance_profile = api_performance_profile)
+        solved = _capture_run_output(io; live = config.output.console_live) do
+          _with_kept_islands(() -> _run_sparlectra(net = cgmes_result.net, config = cgmes_run_config, performance_profile = api_performance_profile), switch_memory)
         end
+        _write_kept_islands(io, switch_memory)
+        solved
       end
     catch err
       err isa PowerFlowAborted && rethrow()
@@ -940,13 +945,14 @@ function _run_sparlectra_api_body(
           # produced. Console output of the import stays captured in run.log
           # exactly as before, and the shared performance profile carries the
           # auto-profile records the artifact writer reads below.
-          imported = import_case(case_path, config; performance_profile = api_performance_profile)
+          imported = _with_kept_documents(() -> import_case(case_path, config; performance_profile = api_performance_profile), switch_memory)
           run_start_config[] = imported.config
           _write_flatstart_overrides(io, imported.provenance)
           haskey(imported.provenance, "powsybl_report") && (powsybl_import_report = SparlectraAdapters.format_powsybl_report(imported.provenance["powsybl_report"]))
-          raw_result = run_sparlectra(net = imported.net, config = imported.config, performance_profile = api_performance_profile)
+          raw_result = _with_kept_islands(() -> run_sparlectra(net = imported.net, config = imported.config, performance_profile = api_performance_profile), switch_memory)
         end
       end
+      _write_kept_islands(io, switch_memory)
     end
   catch err
     # the import may have returned before the failure: the file shows the

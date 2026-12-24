@@ -56,6 +56,8 @@ app_version()::VersionNumber = something(pkgversion(@__MODULE__), v"0.0.0")
 # imported by name so that the boundary stays visible: a name missing here
 # fails at load time, never at the first click.
 import Sparlectra:
+  # documents and solved islands kept between two runs of a case (api/switch_memory.jl)
+  DocumentCache, IslandMemory, with_document_cache, with_island_memory,
   # the typed readers of a configuration section (the webui section of this package)
   _as_bool_cfg, _as_int_cfg, _as_optional_int_cfg, _as_string_cfg, _as_symbol_cfg, _merged_section, _raw_get, _config_id_list,
   _validate_allowed_symbol, _validate_nonnegative, _validate_positive,
@@ -110,6 +112,7 @@ include("api/run_metadata.jl")
 include("api/cgmes_import_report.jl")
 include("api/cgmes_state_profiles.jl")
 include("api/run_warmup.jl")
+include("api/switch_memory.jl")
 include("api/run_api.jl")
 include("api/powerflow_service.jl")
 include("api/run_short_circuit_service.jl")

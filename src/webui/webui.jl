@@ -1146,6 +1146,9 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
       end
     end
   end
+  # a switch operated on a line diagram is computed from what the previous
+  # run of the case left in memory (api/switch_memory.jl)
+  _SWITCH_MEMORY_ON[] = true
   effective_shutdown_on_browser_close = !remote && (auto_shutdown_on_browser_close === nothing ? shutdown_on_browser_close : Bool(auto_shutdown_on_browser_close))
   runtime = _SparlectraWebUIRuntime(listener, paths.case_directory, paths.config_file, paths.operation_log, config_error, _test_runner, effective_shutdown_on_browser_close, false, 0.0, 0, nothing, _lifecycle_io, ReentrantLock(), connection)
   task = @async begin

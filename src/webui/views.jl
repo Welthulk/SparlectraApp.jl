@@ -1639,7 +1639,7 @@ const _WEBUI_ADAPTER_FIELD_PRESENTATION = Dict{String,NamedTuple}(
 # model.bus_shunt_model in the MATPOWER, DTF and CGMES constructors (an SCF
 # file records the model of each shunt); model.tap_changer_model in the
 # MATPOWER and DTF builds; cgmes_import.* and powsybl_import.* in their own
-# adapters; the DTF outage run fields only on the DTF branch of the run
+# adapters; model.switch_positions only in the SCF build; the DTF outage run fields only on the DTF branch of the run
 # (api/run_api.jl); the QSTS mode of the Runs page only on an SCF time
 # series (api/run_qsts_service.jl). matpower_export.write_solution and the MATPOWER export
 # artifact act on every format. The system frequency renders for every
@@ -1654,6 +1654,7 @@ const _WEBUI_FIELD_CASE_FORMATS = Dict{String,Vector{Symbol}}(
   "cgmes_hvdc_mode" => [:cgmes],
   "cgmes_area_source" => [:cgmes],
   "cgmes_switch_positions" => [:cgmes],
+  "model_switch_positions" => [:scf],
   "powsybl_import_hvdc_mode" => [:powsybl],
   "powsybl_import_remote_regulation" => [:powsybl],
   "powsybl_import_multi_slack" => [:powsybl],
@@ -1821,7 +1822,7 @@ end
 # select is not posted, and the case save drops the key for such a case
 # (_webui_case_save_plan). The value comes from the form state, which takes
 # an SCF file's meta.f_nom over the configuration (webui_form_state).
-function _webui_system_frequency_html(profile_values; applies::Bool = true, file_value::Union{Nothing,Float64} = nothing)::String
+function _webui_system_frequency_html(profile_values; applies::Bool = true, file_value::Union{Nothing,Float64} = nothing, option_format::Union{Nothing,Symbol} = nothing)::String
   field = "model_nominal_frequency_hz"
   spec = _webui_option_spec(field)
   selected = file_value === nothing ? _webui_selected(profile_values, field, spec.default) : file_value
@@ -1850,7 +1851,17 @@ function _webui_system_frequency_html(profile_values; applies::Bool = true, file
     "<label", applies ? "" : " class=\"disabled\"", ">", _webui_field_label(field, "System frequency"),
     "<select id=\"", field, "\" name=\"", field, "\"", applies ? "" : " disabled", ">", opts, "</select></label>",
     "<p class=\"field-hint span-2\">", hint, stored, "</p>",
+    _webui_field_applies("model_switch_positions", option_format) ? _webui_model_switch_positions_html(profile_values) : "",
     "</fieldset>")
+end
+
+# model.switch_positions of a case file; the line diagram of a run writes
+# its own list per run, this one is stored with the case
+function _webui_model_switch_positions_html(profile_values)::String
+  field = "model_switch_positions"
+  value = _webui_input_value(profile_values, field, _webui_option_default(field))
+  return string("<label>", _webui_field_label(field, "Switch positions"),
+    "<input name=\"", field, "\" type=\"text\" placeholder=\"12=open; 34.from=open\" value=\"", _webui_escape(string(value)), "\"></label>")
 end
 
 """
@@ -1948,7 +1959,7 @@ $(show_cgmes ? "<p class=\"field-help\" data-cgmes-start-values-field>CGMES only
 $(input_format_note)
 </fieldset>
 </details>
-$(_webui_system_frequency_html(profile_values; applies = ctx.frequency_applies, file_value = ctx.case_frequency))
+$(_webui_system_frequency_html(profile_values; applies = ctx.frequency_applies, file_value = ctx.case_frequency, option_format = fmt))
 <fieldset class=\"import-section\" data-import-conventions-section>
 <legend>$(import_conventions_legend)</legend>
 <p class=\"field-hint span-2\" data-import-conventions-hint hidden>Not applicable to the selected CGMES or PowSyBl case: these options steer MATPOWER (and DTF) parsing only. The CGMES and PowSyBl importers read the delivery's own conventions; Export Solution stays available.</p>

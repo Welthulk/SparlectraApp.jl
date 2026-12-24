@@ -178,6 +178,9 @@ const WEBUI_OPTION_SPECS = WebUIOptionSpec[
   WebUIOptionSpec("matpower_import.compare_voltage_reference", "matpower_import_compare_voltage_reference", String, :select, "imported_setpoint", MATPOWER_COMPARE_VOLTAGE_REFERENCE_VALUES, :expert, :adapter, true),
   WebUIOptionSpec("matpower_import.apply_bus_names", "matpower_import_apply_bus_names", Bool, :checkbox, false, (), :expert, :adapter, true),
   WebUIOptionSpec("model.tap_changer_model", "transformer_tap_changer_model", String, :select, "ideal", TRANSFORMER_TAP_CHANGER_MODEL_VALUES, :basic, :adapter, true),
+  # the switches of a case file operated in the line diagram, "12=open",
+  # "12.from=closed"; the counterpart of cgmes_import.switch_positions
+  WebUIOptionSpec("model.switch_positions", "model_switch_positions", String, :text, "", (), :expert, :case, true),
   # the system frequency, for every case format (Case page, own section);
   # the configuration takes any positive value, the form offers 50 and 60.
   # :expert by the visibility rule above (no workshop sets it, the template

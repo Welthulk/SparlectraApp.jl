@@ -3616,11 +3616,12 @@ function _webui_short_circuit_status_tests()
         # positions it ran with, one entry per switch, the new one replacing
         # an entry for the same mRID with or without the underscore
         write(joinpath(run, "effective_config.yaml"), "cgmes_import:\n  switch_positions: [\"_SW1=open\", \"SW2=closed\"]\n")
-        ran = SparlectraApp._webui_run_switch_positions(run)
+        ran = SparlectraApp._webui_run_switch_positions(run, "x_cgmes.zip")
         @test ran == ["_SW1=open", "SW2=closed"]
         @test SparlectraApp._webui_switch_positions_with(ran, "SW1", false) == ["SW2=closed", "SW1=closed"]
         @test SparlectraApp._webui_switch_positions_with(ran, "_SW3", true) == ["_SW1=open", "SW2=closed", "_SW3=open"]
-        @test isempty(SparlectraApp._webui_run_switch_positions(iso))
+        @test isempty(SparlectraApp._webui_run_switch_positions(run, "x.scf.json"))
+        @test isempty(SparlectraApp._webui_run_switch_positions(iso, "x_cgmes.zip"))
         # a request without a valid position starts no run, a run without
         # its folder neither
         none(args...; kwargs...) = error("no run may start")
@@ -3632,6 +3633,66 @@ function _webui_short_circuit_status_tests()
       # the run of this test leaves the job table
       register_layout_renderer!(previous)
       delete!(SparlectraApp._POWERFLOW_WEBUI_JOBS, run_id)
+    end
+  end)() end
+  # Switches operated on the line diagram, for a case file (the branch ends)
+  # and a CGMES delivery (its breakers): every action repeats the run with
+  # the new position, from the documents and islands the run before left in
+  # memory. The truth is the same request without anything kept.
+  @testset "switching on the line diagram" begin (function ()
+    memory_on = SparlectraApp._SWITCH_MEMORY_ON[]
+    try
+      mktempdir() do dir
+        cases = mkpath(joinpath(dir, "cases"))
+        scf = cp(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case14.scf.json"), joinpath(cases, "sp_case14.scf.json"))
+        cgmes = joinpath(cases, "sp_case14_cgmes.zip")
+        SparlectraApp._webui_pack_cgmes_demo!(joinpath(pkgdir(SparlectraAdapters), "data", "cgmes_demo", "sp_case14"), cgmes)
+        store = CGMESImporter.loadCGMES(cgmes)
+        breaker = only(b.mrid for b in CGMESImporter.objectsOf(store, :Breaker) if b.attrs[:name] == "CB_Ostheim_Neuwiese_1_1")
+        line = first(read_scf_json(scf).data.line).id
+        voltages(outdir) = read(joinpath(outdir, "bus_voltages_complex.csv"), String)
+        for (case, field, switch) in ((scf, "model_switch_positions", "$(line).to"), (cgmes, "cgmes_switch_positions", breaker))
+          request(root) = Dict{String,Any}("casefile" => case, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root, "detailed_result_csv" => true)
+          root = joinpath(dir, "kept_" * field)
+          results = Any[]
+          # the page starts the run in the background; its result is recorded
+          runner(req; kwargs...) = (push!(results, SparlectraApp.start_powerflow_run(req; kwargs...)); results[end])
+          SparlectraApp._SWITCH_MEMORY_ON[] = true
+          run = SparlectraApp.start_powerflow_run(request(root); case_directory = cases)
+          @test run["status"] == "succeeded"
+          function operate(id, position)
+            n = length(results)
+            answer = SparlectraApp.handle_line_diagram_switch(id, Dict("mrid" => switch, "position" => position); output_root = root, case_directory = cases, runner)
+            finished() = length(results) > n && SparlectraApp._webui_active_job(; states = SparlectraApp._POWERFLOW_WEBUI_BLOCKING_STATES) === nothing
+            @test timedwait(finished, 60.0; pollint = 0.05) === :ok
+            return answer
+          end
+          opened = operate(run["run_id"], "open")
+          @test opened.status in (302, 303)
+          closed = operate(results[1]["run_id"], "closed")
+          @test closed.status in (302, 303)
+          @test SparlectraApp._webui_run_switch_positions(results[1]["output_dir"], case) == ["$(switch)=open"]
+          @test SparlectraApp._webui_run_switch_positions(results[2]["output_dir"], case) == ["$(switch)=closed"]
+          @test SparlectraApp._SWITCH_MEMORY[].case_path == abspath(case) && SparlectraApp._SWITCH_MEMORY[].documents.hits > 0
+          # the diagram of the run draws that switch open, and only that one
+          net = SparlectraApp._webui_layout_net(case, ""; switch_positions = ["$(switch)=open"])
+          @test [i.mrid for i in only(net.layout.diagrams).items if i.kind === :switch && layout_item_info(net, i).open] == [switch]
+          if case == scf
+            box = SparlectraApp._webui_diagram_boxes(net, results[1]["output_dir"])["end:" * switch]
+            @test box["title"] == "Switch Blanksee_Ostheim at Ostheim_110"
+          end
+          # nothing kept
+          SparlectraApp._SWITCH_MEMORY_ON[] = false
+          for (k, position) in enumerate(("open", "closed"))
+            fresh = SparlectraApp.start_powerflow_run(merge(request(joinpath(dir, "fresh_" * field)), Dict("config_overrides" => Dict{String,Any}(SparlectraApp._webui_switch_key(case) => ["$(switch)=$(position)"]))); case_directory = cases)
+            @test voltages(fresh["output_dir"]) == voltages(results[k]["output_dir"])
+          end
+          @test voltages(results[1]["output_dir"]) != voltages(results[2]["output_dir"])
+        end
+      end
+    finally
+      SparlectraApp._SWITCH_MEMORY_ON[] = memory_on
+      SparlectraApp._SWITCH_MEMORY[] = nothing
     end
   end)() end
   @testset "short-circuit status levels on a placeholder machine" begin (function ()
