@@ -3775,9 +3775,24 @@ function _webui_short_circuit_status_tests()
         Sparlectra.layout_renderer() === nothing || @test occursin("\"value\":9.5", String(copy(page.body)))
         bus4 = only(r for r in SparlectraApp._webui_read_result_csv(joinpath(run36["output_dir"], "bus_voltages_complex.csv")) if r["bus"] == "4")
         @test parse(Float64, bus4["vm_pu"]) ≈ 1.015 atol = 1e-6
+        # parameters of a line and the Q limit of a machine; the rating gives
+        # the loading of the result
+        line14 = first(read_scf_json(case14).data.line).id
+        changed = operate(run36["run_id"], "branch:$(line14).x=0.12", "branch:$(line14).rating=12.5", "unit:41.qmax=3")
+        @test SparlectraApp._webui_run_branch_parameters(changed["output_dir"]) == ["$(line14).x=0.12", "$(line14).rating=12.5"]
+        page = SparlectraApp.handle_line_diagram(Dict{String,Any}(); run_id = changed["run_id"], output_root = root, case_directory = cases)
+        @test page.status == 200
+        set, params = SparlectraApp._webui_run_unit_setpoints(changed["output_dir"]), SparlectraApp._webui_run_branch_parameters(changed["output_dir"])
+        found = SparlectraApp._webui_diagram_boxes(SparlectraApp._webui_layout_net(case14, ""; setpoints = set, parameters = params), changed["output_dir"]; setpoints = set, parameters = params)
+        at, branch = only((k, b) for (k, b) in found if any(v -> v["name"] == "$(line14).x", get(b, "inputs", [])))
+        @test [(v["label"], v["held"]) for v in branch["inputs"]] == [("r", false), ("x", true), ("g", false), ("b", false), ("rating", true)]
+        @test row(branch, "x")[2] == "0.12 pu (set by hand)"
+        flow = only(r for r in SparlectraApp._webui_read_result_csv(joinpath(changed["output_dir"], "branch_flows.csv")) if "branch:" * r["branch_index"] == at)
+        @test parse(Float64, flow["rated_MVA"]) == 12.5
+        @test SparlectraApp._webui_run_branch_parameters(operate(changed["run_id"], "branch:$(line14).x=case")["output_dir"]) == ["$(line14).rating=12.5"]
         back = operate(run36["run_id"], "unit:36.p=case")
         @test unit_box(case14, back, "36")[1] == ["41.vm=1.015"]
-        for bad in ("unit:36.p=x", "unit:36.p=NaN", "unit:36=5")
+        for bad in ("unit:36.p=x", "unit:36.p=NaN", "unit:36=5", "unit:36.r=1", "branch:1.p=1", "branch:1.r=x")
           @test SparlectraApp.handle_line_diagram_operate(back["run_id"], Dict("changes" => bad); output_root = root, runner = (args...; kwargs...) -> error("no run may start")).status == 400
         end
 
@@ -3792,6 +3807,10 @@ function _webui_short_circuit_status_tests()
         moved = operate(held["run_id"], "unit:$(load)=9.5")
         set, box = unit_box(cgmes, moved, first(rsplit(load, '.'; limit = 2)))
         @test set == ["$(load)=9.5"] && row(box, "P load at the bus")[3] == "9.500 MW"
+
+        # and a line by the mRID of the line
+        line = first(v["name"] for b in values(boxes(cgmes, held)) for v in get(b, "inputs", []) if v["label"] == "x" && startswith(b["title"], "Line"))
+        @test SparlectraApp._webui_run_branch_parameters(operate(held["run_id"], "branch:$(line)=0.2")["output_dir"]) == ["$(line)=0.2"]
 
         # a transformer without a tap changer says so; no step, no run
         case9 = scf("sp_case9.scf.json")
