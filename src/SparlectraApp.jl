@@ -21,7 +21,7 @@ using SparlectraDiagram
 # N-1, scenarios, the batches and the QSTS engine: the provisional submodule
 # Sparlectra.Batch (the package SparlectraBatch from Sparlectra 2.1.0 on)
 using Sparlectra.Batch
-import Sparlectra.Batch: _contingency_weight_aliases, _qsts_chart_svg, _qsts_step_durations, _screening_unavailable_reason
+import Sparlectra.Batch: _contingency_weight_aliases, _outside_voltage_band, _qsts_chart_svg, _qsts_step_durations, _screening_unavailable_reason
 using AnalyticLoadFlow
 # KLU loads Sparlectra's KLU extension: the sparse LU of power mode (0.30.1)
 # for the service and the Web UI; the library itself stays KLU-free

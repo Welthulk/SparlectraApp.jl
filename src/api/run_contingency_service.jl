@@ -65,9 +65,9 @@ that ties it to an island) does not end the case: the run solves with
 `auto_slack`, the best remaining unit takes over (stated reference priority
 first, then the strongest unit; an island without a voltage-controlled unit
 takes its best generating unit), and the row
-names the bus ("reference taken over by bus ..."). Only an island without
-any generating unit stays without a reference and is reported as islanded
-with the load it loses.
+names the bus ("reference taken over by bus ..."). A part without any
+generating unit goes dead: the rest is solved and the row carries the load
+that is lost.
 
 Scenario task step 5: the request may carry `scenario_source` (`file_block`
 runs the case file's own `scenarios` block through the scenario model, `external_file` a scenario JSON named by `scenario_file`,
