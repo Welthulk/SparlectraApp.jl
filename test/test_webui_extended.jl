@@ -1307,6 +1307,11 @@ form:
         duplicate_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/import-cases", Dict("casefiles" => [upload("duplicate.m", "new")]); output_root, runtime)
         @test duplicate_response.status == 303
         @test read(joinpath(case_directory, "duplicate.m"), String) == "old"
+        # the same file again is no error: the case is selected
+        same_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/import-cases", Dict("casefiles" => [upload("duplicate.m", "old")]); output_root, runtime)
+        same_location = SparlectraApp._webui_urldecode(String(Dict(same_response.headers)["Location"]))
+        @test occursin("casefile=duplicate.m", same_location)
+        @test occursin("already", same_location) && !occursin("Rejected", same_location)
 
         traversal_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/import-cases", Dict("casefiles" => [upload("../escape.m", "bad")]); output_root, runtime)
         @test traversal_response.status == 303

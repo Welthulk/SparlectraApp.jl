@@ -266,6 +266,7 @@ function handle_powerflow_case_import(form::AbstractDict; output_root::AbstractS
   mkpath(directory)
   uploads = _webui_case_import_uploads(form)
   imported = String[]
+  present = String[]   # the same file is in the case directory already
   imported_roles = Dict{String,String}()
   rejected = Pair{String,String}[]
   if _webui_form_value(form, "case_import_request_oversized", "false") == "true"
@@ -334,8 +335,12 @@ function handle_powerflow_case_import(form::AbstractDict; output_root::AbstractS
         push!(rejected, name => reason)
       end
       continue
+    elseif isfile(destination) && filesize(destination) == length(upload.data) && read(destination) == upload.data
+      # the same file again: nothing to copy, the user wants to see the case
+      push!(present, name)
+      continue
     elseif ispath(destination)
-      push!(rejected, name => "already exists")
+      push!(rejected, name => "already exists with other content, the file in the case directory is kept")
       continue
     end
     try
@@ -380,7 +385,7 @@ function handle_powerflow_case_import(form::AbstractDict; output_root::AbstractS
     end
   end
   selected = ""
-  for name in imported
+  for name in vcat(imported, present)
     if _webui_is_user_selectable_case(joinpath(directory, name))
       selected = name
       break
@@ -388,7 +393,7 @@ function handle_powerflow_case_import(form::AbstractDict; output_root::AbstractS
   end
   record_webui_operation!(operation_log, "case_import_completed"; route = "/powerflow/import-cases", method = "POST", user_action = true, selected_count = length(uploads), imported_count = length(imported), rejected_count = length(rejected), imported, rejected = ["$(first(item)): $(last(item))" for item in rejected])
   display_imported = ["$(name) ($(get(imported_roles, name, "unknown")))" for name in imported]
-  message = _webui_urlencode(_webui_case_import_message(display_imported, rejected))
+  message = _webui_urlencode(_webui_case_import_message(display_imported, rejected, present))
   # the SE section hosts its own upload form for measurement sets; return
   # to the Runs page's SE anchor (with its case selection preserved)
   if String(_webui_form_value(form, "return_to", "")) == "stateestimation"

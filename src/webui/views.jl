@@ -27,7 +27,7 @@ function _webui_option(value, label, selected)
   return "<option value=\"$(_webui_escape(value))\"$(marker)>$(_webui_escape(label))</option>"
 end
 
-function _webui_case_import_message(imported::Vector{String}, rejected)::String
+function _webui_case_import_message(imported::Vector{String}, rejected, present::Vector{String} = String[])::String
   # One line per file with a leading status marker, so a CGMES pre-analysis
   # ("ready to compute" vs "boundary set missing") is readable at a glance
   # instead of hidden inside one long comma-separated sentence.
@@ -35,6 +35,9 @@ function _webui_case_import_message(imported::Vector{String}, rejected)::String
   for entry in imported
     marker = occursin("✅", entry) || occursin("⚠️", entry) || occursin("❌", entry) || occursin("🔗", entry) ? "" : "✔ "
     push!(lines, marker * entry)
+  end
+  for name in present
+    push!(lines, "✔ $(name) is in the case directory already")
   end
   for item in rejected
     push!(lines, "❌ $(first(item)): $(last(item))")
@@ -1467,6 +1470,15 @@ document.addEventListener('DOMContentLoaded', function () {
       visible[index].classList.add('active');
       visible[index].scrollIntoView({ block: 'nearest' });
     };
+    // the full list opens at the current case, not at its first entry
+    const openFullCaseList = function () {
+      filterCaseList('');
+      setCaseListOpen(true);
+      const current = caseComboboxOptions.find(function (item) { return item.getAttribute('data-case-option') === caseInput.value; });
+      if (current === undefined) return;
+      current.classList.add('active');
+      current.scrollIntoView({ block: 'nearest' });
+    };
     const chooseCaseOption = function (item) {
       const value = item.getAttribute('data-case-option');
       caseInput.value = value;
@@ -1478,18 +1490,14 @@ document.addEventListener('DOMContentLoaded', function () {
       caseComboboxToggle.addEventListener('mousedown', function (event) {
         event.preventDefault();
         if (caseComboboxList !== null && caseComboboxList.hidden) {
-          filterCaseList('');
-          setCaseListOpen(true);
+          openFullCaseList();
           caseInput.focus();
         } else {
           setCaseListOpen(false);
         }
       });
     }
-    caseInput.addEventListener('click', function () {
-      filterCaseList('');
-      setCaseListOpen(true);
-    });
+    caseInput.addEventListener('click', openFullCaseList);
     caseComboboxOptions.forEach(function (item) {
       item.addEventListener('mousedown', function (event) {
         if (event.button !== 0) return;
@@ -1530,8 +1538,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (caseComboboxList !== null && caseComboboxList.hidden) {
           // Opening the closed list always shows every cached case (like a
           // select); filtering only applies while actively typing.
-          filterCaseList('');
-          setCaseListOpen(true);
+          openFullCaseList();
         }
         moveCaseActive(event.key === 'ArrowDown' ? 1 : -1);
         return;
