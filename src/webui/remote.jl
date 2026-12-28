@@ -260,7 +260,7 @@ $(join(rows, "\n"))
 end
 
 # The onsubmit attribute of the Stop Web UI form: in a remote mode other
-# people may use the server, so the click asks first. Empty in local mode.
+# people may use the server, so the click asks first.
 function _webui_stop_confirm_attribute(connection::Union{Nothing,_WebUIConnection} = _WEBUI_REQUEST_CONNECTION[])::String
   (connection === nothing || connection.mode === :local) && return ""
   # a host name holds letters, digits, dots and hyphens; anything else is

@@ -43,6 +43,7 @@ const _WEBUI_OPERATION_LOG_PHASES = Set((
   "solving_base_case",
   "running_outages",
   "running_scenarios",
+  "trying_remedial_actions",
   "running_steps",
   "postprocessing_result",
   "writing_artifacts",
@@ -130,6 +131,11 @@ function _update_webui_job_phase!(job::AbstractDict, phase::AbstractString)
     job["last_phase"] = String(phase)
     job["phase_started_at"] = now
     job["last_progress_at"] = now
+    # the trials of the remedial actions count from zero, after the outages
+    if phase == "trying_remedial_actions"
+      delete!(job, "progress_done")
+      job["progress_unit"] = "trials"
+    end
     job["last_heartbeat"] = Dates.format(now, dateformat"yyyy-mm-ddTHH:MM:SS.sssZ")
     phase == "solving_powerflow" && (job["solver_status"] = "running")
     phase == "postprocessing_result" && (job["solver_status"] = "completed")
@@ -151,7 +157,7 @@ function _update_webui_job_progress!(job::AbstractDict, done::Integer, total::In
   lock(_POWERFLOW_SERVICE_LOCK) do
     job["progress_done"] = max(Int(done), Int(get(job, "progress_done", 0)))
     job["progress_total"] = Int(total)
-    job["progress_unit"] = String(unit)
+    get(job, "progress_unit", "") == "trials" || (job["progress_unit"] = String(unit))
     job["last_progress_at"] = now
     job["last_heartbeat"] = Dates.format(now, dateformat"yyyy-mm-ddTHH:MM:SS.sssZ")
   end

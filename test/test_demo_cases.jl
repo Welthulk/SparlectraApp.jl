@@ -37,19 +37,16 @@ function run_demo_case_tests()
       @test "sp_case14.scf.json" in offered
       @test "sp_case6tap.scf.json" in offered
       @test "sp_casePST.scf.json" in offered
-      # 0.12.5: the feeder/Q-limit example cases and the plain PGM files are
-      # offered too, each with its case configuration sidecar
-      @test "feeder3_hardpv_A.scf.json" in offered
-      @test "feeder3_hardpv_pgm.json" in offered
+      # the test networks of the packages are no cases to choose
+      @test !any(startswith(name, "feeder3") || startswith(name, "case14_zeng") || startswith(name, "four_substations") for name in offered)
       @test !("README.md" in offered)
       # every case file of the shipped folders is offered, in the order of
       # the numbers, and the Case page lists them under their own heading
       adapters = joinpath(pkgdir(SparlectraApp.SparlectraAdapters), "data")
-      folders = [(joinpath(app_root, "data", "scf"), ".scf.json"), (joinpath(app_root, "data", "qsts"), ".qsts.zip"), (joinpath(adapters, "mpower"), ".m"), (joinpath(adapters, "PGM"), ".json"),
-                 (joinpath(adapters, "powsybl"), ".xiidm"), (joinpath(adapters, "ucte_demo"), ".uct"), (joinpath(adapters, "dtf_demo"), ".DAT")]
+      folders = [(joinpath(app_root, "data", "scf"), ".scf.json"), (joinpath(app_root, "data", "qsts"), ".qsts.zip"), (joinpath(adapters, "mpower"), ".m"), (joinpath(adapters, "powsybl"), ".xiidm"), (joinpath(adapters, "ucte_demo"), ".uct"), (joinpath(adapters, "dtf_demo"), ".DAT")]
       shipped = [f for (dir, ending) in folders for f in readdir(dir) if endswith(f, ending) && !startswith(f, "warmup_")]
       append!(shipped, string.(readdir(joinpath(adapters, "cgmes_demo")), "_cgmes.zip"))
-      @test issubset(shipped, offered) && length(shipped) > 30
+      @test issubset(shipped, offered) && length(shipped) > 20
       @test findfirst(==("sp_case60.scf.json"), offered) < findfirst(==("sp_case118.scf.json"), offered) < findfirst(==("sp_case188.scf.json"), offered)
       mktempdir() do folder
         write(joinpath(folder, "own.m"), "function mpc = own\n")
@@ -66,9 +63,6 @@ function run_demo_case_tests()
       @test staged == joinpath(cache, "sp_case14.scf.json")
       @test isfile(staged)
       @test isfile(joinpath(cache, "sp_case14.config.yaml"))
-      staged_pgm = SparlectraApp._webui_stage_bundled_case!(app_root, cache, "feeder3_hardpv_pgm.json")
-      @test staged_pgm == joinpath(cache, "feeder3_hardpv_pgm.json")
-      @test isfile(joinpath(cache, "feeder3_hardpv_pgm.config.yaml"))
       @test isfile(joinpath(cache, "sp_case14.measurements.csv"))
       # BOTH measurement variants travel: without the baddata twin the
       # diagnostics demo would die with a file error instead of a message

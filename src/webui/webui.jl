@@ -224,6 +224,7 @@ include("views.jl")
 include("handlers.jl")
 include("line_diagram.jl")
 include("update.jl")
+include("workshops.jl")
 include("routes.jl")
 
 mutable struct SparlectraWebUIServer
@@ -1129,11 +1130,15 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   # case folder and the scratch space, where earlier versions copied shipped
   # cases on first use (an outdated copy there would hide the shipped one).
   # Only existing copies are touched; nothing is seeded into a folder.
+  # A copy of a file that no longer ships leaves the case list (renamed, never
+  # deleted), unless the user changed it.
   refreshed = NamedTuple{(:file, :kept_as),Tuple{String,String}}[]
+  retired = NamedTuple{(:file, :kept_as),Tuple{String,String}}[]
   if _refresh_shipped_cases
     try
       for dir in _webui_case_search_dirs(paths.case_directory)
         append!(refreshed, _webui_refresh_shipped_copies!(_webui_application_root(), dir, paths.operation_log))
+        append!(retired, _webui_retire_shipped_copies!(_webui_application_root(), dir, paths.operation_log))
       end
     catch err
       if _webui_expected_copy_failure(err) || err isa _WebUIShippedHashesDamaged
@@ -1165,6 +1170,8 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
       reason = lock(runtime.lock) do
         runtime.shutdown_reason
       end
+      # Jupyter of the Workshops page ends with the Web UI
+      stop_webui_jupyter!()
       # running jobs are aborted and awaited before the process can exit
       # (native factorizations in use by worker threads, see
       # _webui_abort_active_jobs_and_wait!)
@@ -1238,6 +1245,9 @@ function start_sparlectra_webui(; host::Union{Nothing,AbstractString} = nothing,
   end
   for r in refreshed
     _webui_lifecycle_println(runtime, "Shipped case file updated: ", r.file, " (earlier copy kept as ", r.kept_as, ")")
+  end
+  for r in retired
+    _webui_lifecycle_println(runtime, "Case file no longer shipped: ", r.file, " (copy kept as ", r.kept_as, ")")
   end
   # every key the template follow-up changed is named here, the backup alone
   # tells nobody that something moved

@@ -112,6 +112,14 @@ function run_webui_fast_tests()
             # queries travel IN the target, the third argument is a POST body)
             SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case?casefile=case14.m"; output_root=root, runtime=rt)
             @test SparlectraApp._webui_recall_selected_case(root) == "case14.m"
+            # a remembered case whose file is gone is not preselected
+            let there = mktempdir(), other = mktempdir()
+              SparlectraApp._webui_remember_selected_case!(other, "gone.scf.json")
+              @test SparlectraApp._webui_recalled_case(other, there) == ""
+              write(joinpath(there, "gone.scf.json"), "{}")
+              @test SparlectraApp._webui_recalled_case(other, there) == "gone.scf.json"
+              foreach(n -> (SparlectraApp._webui_remember_selected_case!(other, n); @test SparlectraApp._webui_recalled_case(other, there) == n), ("sp_case5.scf.json", "sp_case14_cgmes.zip"))
+            end
             # the plain-nav run page now carries the remembered case as its hidden field
             run_page = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow", Dict{String,String}(); output_root=root, runtime=rt).body)
             @test occursin("type=\"hidden\" name=\"casefile\" value=\"case14.m\"", run_page)
@@ -300,6 +308,30 @@ function run_webui_fast_tests()
             @test occursin(bytes2hex(sha256(old_meas)), log_text)
             # nothing left to do on the next start
             @test isempty(SparlectraApp._webui_refresh_shipped_copies!(app_root, fresh, refresh_log; known, today = day))
+            # a copy of a file that no longer ships leaves the case list, a
+            # copy the user changed stays; a second start finds nothing
+            write(joinpath(fresh, "feeder_old.scf.json"), "an old case")
+            write(joinpath(fresh, "feeder_own.scf.json"), "changed by the user")
+            gone = Dict(name => Set([bytes2hex(sha256("an old case"))]) for name in ("feeder_old.scf.json", "feeder_own.scf.json", "not_there.scf.json"))
+            moved = SparlectraApp._webui_retire_shipped_copies!(app_root, fresh, refresh_log; retired = gone, today = day)
+            @test moved == [(file = "feeder_old.scf.json", kept_as = "feeder_old.scf.json.replaced-2026-10-18")]
+            @test !isfile(joinpath(fresh, "feeder_old.scf.json")) && read(joinpath(fresh, moved[1].kept_as), String) == "an old case"
+            @test isfile(joinpath(fresh, "feeder_own.scf.json"))
+            @test isempty(SparlectraApp._webui_retire_shipped_copies!(app_root, fresh, refresh_log; retired = gone, today = day))
+            @test count("shipped_case_file_retired", read(SparlectraApp.webui_operation_log_path(refresh_log), String)) == 1
+            # a case goes or stays as a whole: a changed settings file keeps
+            # its case, and a case that was brought back stays
+            kept(names...) = all(n -> isfile(joinpath(fresh, n)), names)
+            parts = ("set_a.scf.json", "set_a.config.yaml", "set_b.scf.json", "set_b.config.yaml")
+            foreach(n -> write(joinpath(fresh, n), n == "set_b.config.yaml" ? "mine" : "shipped"), parts)
+            sets = Dict(n => Set([bytes2hex(sha256("shipped"))]) for n in parts)
+            again() = SparlectraApp._webui_retire_shipped_copies!(app_root, fresh, refresh_log; retired = sets, today = day)
+            @test sort([m.file for m in again()]) == ["set_a.config.yaml", "set_a.scf.json"] && kept("set_b.scf.json", "set_b.config.yaml")
+            cp(joinpath(fresh, "set_a.scf.json.replaced-2026-10-18"), joinpath(fresh, "set_a.scf.json"))
+            @test isempty(again()) && kept("set_a.scf.json")
+            # the shipped list names no file as shipped and as retired
+            @test haskey(SparlectraApp._webui_shipped_hashes(app_root; section = "retired"), "feeder3_hardpv_A.scf.json")
+            @test isempty(intersect(keys(SparlectraApp._webui_shipped_hashes(app_root; section = "retired")), keys(shipped)))
             # a replacement that fails while writing (full disk) leaves the
             # copy as it was and no temporary or kept file behind; an
             # unexpected failure is rethrown, with the same cleanup
@@ -1921,7 +1953,7 @@ function run_webui_fast_tests()
                 Dict{String,Any}("casefile" => "fmt_probe.m", "case_format" => "matpower", "return_to" => "case"); output_root=root, runtime=rt)
             @test SparlectraApp._webui_case_form_defaults("fmt_probe.m", cases)["case_format"] == "matpower"
             # the selector offers PowSyBl as well; its choice survives the save
-            cp(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "ieee14.xiidm"), joinpath(cases, "fmt_probe.xiidm"))
+            cp(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "sp_ieee14.xiidm"), joinpath(cases, "fmt_probe.xiidm"))
             SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save",
                 Dict{String,Any}("casefile" => "fmt_probe.xiidm", "case_format" => "powsybl", "return_to" => "case"); output_root=root, runtime=rt)
             @test get(SparlectraApp._webui_case_form_defaults("fmt_probe.xiidm", cases), "case_format", nothing) == "powsybl"

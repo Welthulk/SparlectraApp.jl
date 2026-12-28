@@ -26,9 +26,7 @@ function run_ref_api_smoke_tests()
         # and names the buses of a non-physical end point: the Zeng/Chiang
         # case under the classic simultaneous switching ends on the abnormal
         # solution of the paper, three machines at Qmax above their setpoints
-        zeng = joinpath(pkgdir(Sparlectra), "data", "scf", "case14_zeng_p306_activeSet_A.scf.json")
-        # (a case-scope key: the Zeng case has a case configuration file, so
-        # the mode comes as an explicit override)
+        zeng = joinpath(pkgdir(Sparlectra), "test", "fixtures", "scf", "case14_zeng.scf.json")
         nonphys = run_sparlectra_api(casefile = zeng, config_file = Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, output_dir = joinpath(tmpdir, "nonphys"), config_overrides = Dict{String,Any}("power_flow.qlimits.enforcement_mode" => "classic_simultaneous"))
         @test nonphys.converged
         @test nonphys.metadata["qv_non_physical_states"] == 3

@@ -506,7 +506,7 @@ function _webui_layout(title::AbstractString, content::AbstractString; show_back
   return """<!doctype html>
 <html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">
 <title>$(_webui_escape(title)) · Sparlectra</title><link rel=\"stylesheet\" href=\"/static/sparlectra.css\"></head>
-<body><header class=\"site-header\"><a class=\"brand\" href=\"/powerflow\"><img class=\"brand-logo\" src=\"/assets/logo.png\" alt=\"Sparlectra.jl logo\">$(runtime_info)</a><nav><a href=\"/powerflow/case\">Case</a><a href=\"/powerflow/settings\">Settings</a><a href=\"/powerflow\">Runs</a><a href=\"/powerflow/history\">Run history</a><a href=\"/webui/operation-log\">Operation Log</a><a href=\"/help\">Help</a>$(_webui_help_search_form(""; header = true))<a class=\"project-docs-link\" href=\"$(_webui_escape(_webui_docs_base_url()))\" target=\"_blank\" rel=\"noopener noreferrer\"><svg class=\"github-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M8 0C3.58 0 0 3.64 0 8.13c0 3.59 2.29 6.64 5.47 7.72.4.08.55-.18.55-.39 0-.19-.01-.83-.01-1.51-2.01.38-2.53-.5-2.69-.96-.09-.23-.48-.96-.82-1.15-.28-.15-.68-.53-.01-.54.63-.01 1.08.59 1.23.83.72 1.23 1.87.88 2.33.67.07-.53.28-.88.51-1.08-1.78-.21-3.64-.91-3.64-4.02 0-.89.31-1.62.82-2.19-.08-.2-.36-1.04.08-2.16 0 0 .67-.22 2.2.84A7.4 7.4 0 0 1 8 3.93c.68 0 1.36.09 2 .27 1.53-1.06 2.2-.84 2.2-.84.44 1.12.16 1.96.08 2.16.51.57.82 1.3.82 2.19 0 3.12-1.87 3.81-3.65 4.02.29.25.54.74.54 1.5 0 1.08-.01 1.95-.01 2.22 0 .22.15.47.55.39A8.15 8.15 0 0 0 16 8.13C16 3.64 12.42 0 8 0Z\"/></svg><span>Project Docs</span></a>$(header_info)<a href=\"/webui/last-errors\">Last errors</a><form method="post" action="/webui/shutdown" class="exit-form"$(stop_confirm)><input type="hidden" name="window_width"><input type="hidden" name="window_height"><input type="hidden" name="window_x"><input type="hidden" name="window_y"><input type="hidden" name="window_hidden"><button type="submit" class="exit-button">Stop Web UI</button></form><script>document.querySelector('form.exit-form').addEventListener('submit', function () { this.window_width.value = window.outerWidth; this.window_height.value = window.outerHeight; this.window_x.value = window.screenX; this.window_y.value = window.screenY; this.window_hidden.value = document.hidden ? '1' : '0'; });</script></nav></header>
+<body><header class=\"site-header\"><a class=\"brand\" href=\"/powerflow\"><img class=\"brand-logo\" src=\"/assets/logo.png\" alt=\"Sparlectra.jl logo\">$(runtime_info)</a><nav><a href=\"/powerflow/case\">Case</a><a href=\"/powerflow/settings\">Settings</a><a href=\"/powerflow\">Runs</a><a href=\"/powerflow/history\">Run history</a><a href=\"/webui/operation-log\">Operation Log</a><a href=\"/webui/workshops\">Workshops</a><a href=\"/help\">Help</a>$(_webui_help_search_form(""; header = true))<a class=\"project-docs-link\" href=\"$(_webui_escape(_webui_docs_base_url()))\" target=\"_blank\" rel=\"noopener noreferrer\"><svg class=\"github-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M8 0C3.58 0 0 3.64 0 8.13c0 3.59 2.29 6.64 5.47 7.72.4.08.55-.18.55-.39 0-.19-.01-.83-.01-1.51-2.01.38-2.53-.5-2.69-.96-.09-.23-.48-.96-.82-1.15-.28-.15-.68-.53-.01-.54.63-.01 1.08.59 1.23.83.72 1.23 1.87.88 2.33.67.07-.53.28-.88.51-1.08-1.78-.21-3.64-.91-3.64-4.02 0-.89.31-1.62.82-2.19-.08-.2-.36-1.04.08-2.16 0 0 .67-.22 2.2.84A7.4 7.4 0 0 1 8 3.93c.68 0 1.36.09 2 .27 1.53-1.06 2.2-.84 2.2-.84.44 1.12.16 1.96.08 2.16.51.57.82 1.3.82 2.19 0 3.12-1.87 3.81-3.65 4.02.29.25.54.74.54 1.5 0 1.08-.01 1.95-.01 2.22 0 .22.15.47.55.39A8.15 8.15 0 0 0 16 8.13C16 3.64 12.42 0 8 0Z\"/></svg><span>Project Docs</span></a>$(header_info)<a href=\"/webui/last-errors\">Last errors</a><form method="post" action="/webui/shutdown" class="exit-form"$(stop_confirm)><input type="hidden" name="window_width"><input type="hidden" name="window_height"><input type="hidden" name="window_x"><input type="hidden" name="window_y"><input type="hidden" name="window_hidden"><button type="submit" class="exit-button">Stop Web UI</button></form><script>document.querySelector('form.exit-form').addEventListener('submit', function () { this.window_width.value = window.outerWidth; this.window_height.value = window.outerHeight; this.window_x.value = window.screenX; this.window_y.value = window.screenY; this.window_hidden.value = document.hidden ? '1' : '0'; });</script></nav></header>
 $(latency_banner)<main class="$(main_class)"$(refresh_attrs)>$(back_button)<h1>$(_webui_escape(title))</h1>$(content)</main><footer>$(_webui_escape(version_text)) · $(_webui_escape(_webui_footer_mode_text()))</footer>
 <script>
 (function () {
@@ -3105,6 +3105,7 @@ function render_scenarios_editor(;
   case::AbstractString,
   cases::AbstractVector{<:AbstractString},
   scenarios::AbstractVector = [],
+  actions::AbstractVector = [],
   component_options::AbstractVector = [],
   form_scenario = nothing,
   original_name::AbstractString = "",
@@ -3120,11 +3121,11 @@ function render_scenarios_editor(;
   if isempty(case)
     return _webui_layout("Scenarios", string(selector, msg_html, "<p>Select an SCF case (.scf.json) to edit its scenarios block. Scenarios need an SCF case; export other formats as SCF first.</p>"); show_back = true)
   end
-  return _webui_layout("Scenarios: $(case)", string(selector, _webui_scenarios_editor_fragment(; case, scenarios, component_options, form_scenario, original_name, message, error_text, file_digest)); show_back = true)
+  return _webui_layout("Scenarios: $(case)", string(selector, _webui_scenarios_editor_fragment(; case, scenarios, actions, component_options, form_scenario, original_name, message, error_text, file_digest)); show_back = true)
 end
 
 """
-    _webui_scenarios_editor_fragment(; case, scenarios, component_options, form_scenario, original_name, message, error_text, file_digest) -> String
+    _webui_scenarios_editor_fragment(; case, scenarios, actions, component_options, form_scenario, original_name, message, error_text, file_digest) -> String
 
 The scenario editor itself (list plus op form and its row-wiring script),
 without page selector and layout: shared by the standalone
@@ -3135,6 +3136,7 @@ initial page (fetched scripts stay inert).
 function _webui_scenarios_editor_fragment(;
   case::AbstractString,
   scenarios::AbstractVector = [],
+  actions::AbstractVector = [],
   component_options::AbstractVector = [],
   form_scenario = nothing,
   original_name::AbstractString = "",
@@ -3160,8 +3162,10 @@ function _webui_scenarios_editor_fragment(;
   end for s in scenarios), "")
   list_html = string(
     "<section class=\"panel\"><h2>Scenarios in $(cesc) ($(length(scenarios)))</h2>",
-    isempty(scenarios) ? "<p>The case carries no scenarios block yet.</p>" : "<table><thead><tr><th>name</th><th>weight</th><th>ops</th><th>actions</th></tr></thead><tbody>$(list_rows)</tbody></table>",
-    "<p><a href=\"/powerflow/scenarios?case=$(cenc)\">new scenario</a> | run from the main page with scenario source \"case file scenarios\"</p></section>",
+    isempty(scenarios) ? "<p>The case file lists no scenario yet.</p>" : "<table><thead><tr><th>name</th><th>weight</th><th>ops</th><th>actions</th></tr></thead><tbody>$(list_rows)</tbody></table>",
+    "<p><a href=\"/powerflow/scenarios?case=$(cenc)\">new scenario</a> | run from the main page with scenario source \"case file scenarios\"</p>",
+    isempty(actions) ? "" : "<p>Remedial actions in the case file, tried on every outage with a violation: $(join((esc(String(a.name)) for a in actions), ", ")).</p>",
+    "</section>",
   )
   comp_opts_html = join(("<option value=\"$(id)\" data-class=\"$(cls)\">$(esc(labeltext))</option>" for (cls, id, labeltext) in component_options), "")
   fs_name = form_scenario === nothing ? "" : String(form_scenario.name)
@@ -3392,8 +3396,15 @@ function _webui_batch_progress_card(result::AbstractDict)
   done = get(result, "progress_done", nothing)
   (total isa Integer && done isa Integer && total > 0) || return nothing
   unit = get(result, "progress_unit", "outages")
-  label = unit == "steps" ? "Steps done" : unit == "scenarios" ? "Scenarios done" : "Outages done"
-  text = unit == "steps" ? "QSTS: $(done) / $(total) steps" : unit == "scenarios" ? "Scenarios: $(done) / $(total) scenarios" : "N-1: $(done) / $(total) outages"
+  label, text = if unit == "steps"
+    ("Steps done", "QSTS: $(done) / $(total) steps")
+  elseif unit == "scenarios"
+    ("Scenarios done", "Scenarios: $(done) / $(total) scenarios")
+  elseif unit == "trials"
+    ("Trials done", "Remedial actions: $(done) / $(total) trials")
+  else
+    ("Outages done", "N-1: $(done) / $(total) outages")
+  end
   return (label, "<strong id=\"batch-progress\" data-progress-done=\"$(done)\" data-progress-total=\"$(total)\">$(_webui_escape(text))</strong>")
 end
 
@@ -3514,7 +3525,7 @@ function render_powerflow_result(result::AbstractDict)::String
   se_observability_section = active ? "" : _webui_se_observability_section(result)
   se_multi_area_section = active ? "" : _webui_se_multi_area_section(result)
   se_placement_section = active ? "" : _webui_se_placement_section(result)
-  n1_table_section = active ? "" : _webui_contingency_table_section(result)
+  n1_table_section = active ? "" : _webui_remedial_table_section(result) * _webui_contingency_table_section(result)
   qsts_section = active ? "" : _webui_qsts_section(result)
   metadata = get(result, "metadata", Dict{String,Any}())
   override_source = String(get(result, "config_override_source", get(metadata, "config_override_source", "")))
@@ -3602,15 +3613,53 @@ function _webui_contingency_table_section(result::AbstractDict)::String
   end for r in shown), "")
   run_id = String(get(result, "run_id", ""))
   csv_link = isempty(run_id) ? "contingency_n1.csv" : "<a href=\"/powerflow/artifact/$(_webui_urlencode(run_id))/contingency_n1.csv\">contingency_n1.csv</a>"
-  cap_note = length(rows) > length(shown) ? " Showing the $(length(shown)) worst of $(length(rows)) rows;" : ""
+  cap_note = length(rows) > length(shown) ? " Showing the $(length(shown)) worst of $(length(rows)) rows; the" : " The"
   header_cells = string(
     "<th>case</th><th>kind</th><th>weight</th><th>converged</th><th>iter</th><th>start</th><th>Vmin [pu]</th><th>Vmax [pu]</th><th>loading [%]</th><th>severity</th><th>islands</th><th>shed [MW]</th>",
     has_screening ? "<th>screened</th>" : "",
   )
   return string(
     "<section class=\"panel n1-result-table\"><h2>", string(get(metadata, "contingency_cases_source", "")) == "scenario_file_block" ? "Scenario results" : "N-1 results", "</h2>",
-    "<p>Rows ranked by severity, failures first, at equal severity by disconnected load.$(cap_note) the complete list in input order is the CSV artifact $(csv_link).</p>",
+    "<p>Rows ranked by severity, failures first, at equal severity by disconnected load.$(cap_note) complete list in input order is the CSV artifact $(csv_link).</p>",
     "<div class=\"table-scroll\"><table><thead><tr>", header_cells, "</tr></thead><tbody>", body, "</tbody></table></div></section>",
+  )
+end
+
+# The remedial actions of a scenarios run: one row per outage with a
+# violation, from remedial_actions.csv, above the table of the outages. The
+# trials of every action stand in run.log.
+function _webui_remedial_table_section(result::AbstractDict)::String
+  metadata = get(result, "metadata", Dict{String,Any}())
+  metadata isa AbstractDict || return ""
+  haskey(metadata, "remedial_violated") || return ""
+  od = String(get(result, "output_dir", ""))
+  csv_path = isempty(od) ? "" : joinpath(od, _REMEDIAL_ACTIONS_FILE)
+  isfile(csv_path) || return ""
+  table = _webui_compare_csv_table(csv_path)
+  table === nothing && return ""
+  esc = _webui_escape
+  num(row, key) = _webui_compare_number(get(row, key, ""), table.decimal, table.thousands)
+  text(row, key, digits) = (v = num(row, key); v === nothing || isnan(v) ? "-" : string(round(v; digits = digits)))
+  state(row, when) = get(row, "converged_$(when)", "") == "true" ? "<td>$(text(row, "loading_$(when)_pct", 1))</td><td>$(text(row, "min_vm_$(when)_pu", 4))</td><td>$(esc(get(row, "violations_$(when)", "")))</td>" :
+                     get(row, "converged_$(when)", "") == "false" ? "<td colspan=\"3\">not converged</td>" : "<td colspan=\"3\">-</td>"
+  function size(row)
+    load, moved, other = (something(num(row, k), 0.0) for k in ("load_mw", "redispatch_mw", "operations"))
+    parts = String[]
+    load > 0 && push!(parts, "$(round(load; digits = 1)) MW load")
+    moved > 0 && push!(parts, "$(round(moved; digits = 1)) MW generation")
+    other > 0 && push!(parts, "$(round(Int, other)) $(other == 1 ? "operation" : "operations")")
+    return join(parts, ", ")
+  end
+  rows = [r for r in table.rows if get(r, "status", "") != "not_needed"]
+  shown = first(rows, _WEBUI_CONTINGENCY_TABLE_MAX_ROWS)
+  body = join(("<tr class=\"$(r["status"] == "remedied" ? "n1-row" : "n1-row n1-failed")\"><td>$(esc(r["name"]))</td>$(state(r, "before"))<td>$(esc(isempty(r["action"]) ? "none helps" : r["status"] == "remedied" ? r["action"] : string(r["action"], " (not enough)")))</td><td>$(size(r))</td>$(state(r, "after"))</tr>" for r in shown), "")
+  run_id = _webui_urlencode(String(get(result, "run_id", "")))
+  return string(
+    "<section class=\"panel remedial-table\"><h2>Remedial actions</h2><p>", metadata["remedial_remedied"], " of ", metadata["remedial_violated"],
+    " outages with a violation have an action that clears it. ", length(rows) > length(shown) ? "Showing the first $(length(shown)). " : "",
+    "Every trial is in <code>run.log</code>, the list in <a href=\"/powerflow/artifact/$(run_id)/$(_REMEDIAL_ACTIONS_FILE)\">$(_REMEDIAL_ACTIONS_FILE)</a>.</p>",
+    isempty(rows) ? "" : "<div class=\"table-scroll\"><table><thead><tr><th rowspan=\"2\">outage</th><th colspan=\"3\">without action</th><th rowspan=\"2\">action</th><th rowspan=\"2\">size</th><th colspan=\"3\">with action</th></tr><tr><th>loading [%]</th><th>Vmin [pu]</th><th>violations</th><th>loading [%]</th><th>Vmin [pu]</th><th>violations</th></tr></thead><tbody>$(body)</tbody></table></div>",
+    "</section>",
   )
 end
 
@@ -4404,8 +4453,8 @@ end
 """
     _webui_render_markdown(text) -> String
 
-Markdown rendered with the Markdown standard library, which escapes any HTML
-in the text. Formulas (`\$...\$`, ```` ```math ````) become HTML text through
+Markdown rendered with the Markdown standard library; HTML in the text is
+escaped. Formulas (`\$...\$`, ```` ```math ````) become HTML text through
 `_webui_tex_html`, since the Web UI has no math renderer. The
 `SPARLECTRADOCS/` placeholder of the generated help excerpts becomes the
 configured documentation base URL, and every absolute link opens in a new tab.

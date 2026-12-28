@@ -35,6 +35,7 @@ const _APP_REFERENCE_PAGE_EXCLUDED_SRC = Set([
   "src/webui/routes.jl",
   "src/webui/sysimage.jl",
   "src/webui/update.jl",
+  "src/webui/workshops.jl",
   "src/webui/views.jl",
   "src/webui/webui.jl",
 ])

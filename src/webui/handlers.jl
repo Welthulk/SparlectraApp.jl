@@ -598,6 +598,7 @@ function handle_powerflow_export_scf(form::AbstractDict; output_root::AbstractSt
   # a measurement CSV v1 sidecar (reader removed in 0.50.0) does not stop
   # the export: the case is written without it and the message says why
   v1_note = ""
+  scenario_note = ""
   try
     # the request builder validates the same override set the run path uses,
     # so the exported config block can never carry a key a run would reject
@@ -630,9 +631,10 @@ function handle_powerflow_export_scf(form::AbstractDict; output_root::AbstractSt
     # ten. A strict PGM file has no place for them.
     keep_pu = !strict && (source_format === :matpower || (source_format === :scf && scf_case_units(read_scf_json(case_path)) === :pu))
     # output.export_significant_digits rounds the written floats (0: full)
-    with_export_significant_digits(config.output.export_significant_digits) do
-      exportSCF(
-        net;
+    scenario_note = with_export_significant_digits(config.output.export_significant_digits) do
+      _webui_export_scf!(
+        net,
+        case_path;
         file = out_path,
         case_name = first(splitext(basename(requested))),
         source_format = String(source_format),
@@ -651,7 +653,51 @@ function handle_powerflow_export_scf(form::AbstractDict; output_root::AbstractSt
     return back("SCF export failed for '$(requested)': $(sprint(showerror, err))")
   end
   record_webui_operation!(operation_log, "scf_export_completed"; route = "/powerflow/export-scf", method = "POST", user_action = true, casefile = requested, scf_file = out_name, measurement_note = v1_note)
-  return done("Exported $(out_name) ($(round(filesize(out_path) / 1024; digits = 1)) kB) into the case directory." * (strict ? " Strict PGM: names, roles, tap nameplates, measurements, configuration and the system frequency (f_nom) are NOT in this file." : "") * v1_note, out_name)
+  return done("Exported $(out_name) ($(round(filesize(out_path) / 1024; digits = 1)) kB) into the case directory." * (strict ? " Strict PGM: names, roles, tap nameplates, measurements, configuration and the system frequency (f_nom) are NOT in this file." : "") * scenario_note * v1_note, out_name)
+end
+
+# exportSCF for a case of the case folder. An SCF source keeps its scenarios
+# block with the remedial actions: the export numbers the components anew, so
+# every id is translated through the element of the network it stands for.
+# Returns "" or the sentence for the message when the block was left out.
+function _webui_export_scf!(net::Net, source_path::AbstractString; file::AbstractString, kwargs...)::String
+  scfcase = net_to_scfcase(net; kwargs...)
+  note = ""
+  if scfcase.sparlectra !== nothing && detect_case_format(source_path) === :scf
+    source = read_scf_json(source_path)
+    set = scf_case_scenarios(source)
+    if set !== nothing
+      try
+        scfcase.sparlectra.scenarios = scenario_set_dict(_webui_translated_scenarios(set, source, scfcase))
+      catch err
+        err isa ArgumentError || rethrow()
+        note = " The scenarios of the case are NOT in this file: $(err.msg)."
+      end
+    end
+  end
+  write_scf_json(scfcase, String(file))
+  return note
+end
+
+function _webui_translated_scenarios(set::ScenarioSet, source::SCFCase, target::SCFCase)::ScenarioSet
+  from = ScenarioIndex(source)
+  # component ids of the target by the position of the element in the network
+  ids = Dict{Tuple{String,Int},Int}()
+  for (id, entry) in target.sparlectra.extra, key in ("branch_index", "element_index", "link_index", "shunt_index")
+    entry isa AbstractDict && haskey(entry, key) && (ids[(key, Int(entry[key]))] = parse(Int, id))
+  end
+  kinds = ScenarioIndex(target).kind_by_id
+  list(kind) = kind in (:branch, :transformer) ? "branch_index" : kind === :link ? "link_index" : kind === :shunt ? "shunt_index" : "element_index"
+  function op(o::PatchOp)
+    id = get(ids, (list(get(from.kind_by_id, o.id, o.target)), get(from.internal_by_id, o.id, 0)), nothing)
+    id === nothing && throw(ArgumentError("component $(o.id) ($(get(from.name_by_id, o.id, o.target))) has no counterpart in the export"))
+    return PatchOp(op = o.op, target = kinds[id], id = id, field = o.field, value = o.value, factor = o.factor)
+  end
+  return ScenarioSet(
+    scenarios = Scenario[Scenario(name = s.name, weight = s.weight, ops = op.(s.ops), kind = s.kind) for s in set.scenarios],
+    mode = set.mode, exclusions = set.exclusions, events = set.events,
+    actions = RemedialAction[RemedialAction(a.name, op.(a.ops)) for a in set.actions],
+  )
 end
 
 """
@@ -720,6 +766,7 @@ function handle_powerflow_case_save_as(form::AbstractDict; output_root::Abstract
   # measurement CSV v1 sets (reader removed in 0.50.0) are neither read nor
   # copied: the case is saved without them and the message names them
   skipped_v1 = String[]
+  scenario_note = ""
   try
     request = powerflow_webui_request(form; default_output_root = output_root)
     overrides = Dict{String,Any}(String(k) => v for (k, v) in get(request, "config_overrides", Dict{String,Any}()))
@@ -744,9 +791,10 @@ function handle_powerflow_case_save_as(form::AbstractDict; output_root::Abstract
     start_from_solved && redirect_stdout(() -> run_sparlectra(; net = net, config = config), devnull)
     intended = String["power_flow"]
     isempty(net.measurements) || push!(intended, "state_estimation")
-    with_export_significant_digits(config.output.export_significant_digits) do
-      exportSCF(
-        net;
+    scenario_note = with_export_significant_digits(config.output.export_significant_digits) do
+      _webui_export_scf!(
+        net,
+        case_path;
         file = out_scf,
         case_name = new_name,
         source_format = String(detect_case_format(case_path)),
@@ -819,7 +867,7 @@ function handle_powerflow_case_save_as(form::AbstractDict; output_root::Abstract
   end
   record_webui_operation!(operation_log, "case_save_as_completed"; route, method = "POST", user_action = true, casefile = requested, save_as_name = new_name, scf_file = basename(out_scf), measurement_files = join(copied_measurements, ","), skipped_v1 = join(skipped_v1, ","))
   out_name = basename(out_scf)
-  msg = "Saved as $(out_name)" * (isempty(copied_measurements) ? "" : " with $(length(copied_measurements)) measurement set(s)") * ". Settings outside case scope (installation configuration) are not written here." * (isempty(skipped_v1) ? "" : " Not included: $(join(skipped_v1, ", ")). $(MEASUREMENT_CSV_V1_REMOVED)")
+  msg = "Saved as $(out_name)" * (isempty(copied_measurements) ? "" : " with $(length(copied_measurements)) measurement set(s)") * ". Settings outside case scope (installation configuration) are not written here." * scenario_note * (isempty(skipped_v1) ? "" : " Not included: $(join(skipped_v1, ", ")). $(MEASUREMENT_CSV_V1_REMOVED)")
   return _webui_redirect("/powerflow/case?casefile=$(_webui_urlencode(out_name))&import_message=$(_webui_urlencode(msg))")
 end
 
@@ -1241,7 +1289,7 @@ shows no scenario tab (the standalone route still reports the reason).
 function _webui_scenarios_editor_tab(case::AbstractString, directory::AbstractString; loaded = _webui_load_case_scenarios(case, directory))::String
   loaded === nothing && return ""
   set = loaded.set === nothing ? ScenarioSet() : loaded.set
-  return _webui_scenarios_editor_fragment(; case = case, scenarios = set.scenarios, component_options = _webui_scenario_component_options(loaded.case), file_digest = _config_file_hash(loaded.path))
+  return _webui_scenarios_editor_fragment(; case = case, scenarios = set.scenarios, actions = set.actions, component_options = _webui_scenario_component_options(loaded.case), file_digest = _config_file_hash(loaded.path))
 end
 
 """
@@ -1287,8 +1335,12 @@ function handle_scenarios_page(query::AbstractDict; output_root::AbstractString 
       end
     end
   end
-  return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, component_options = opts, form_scenario = form_scenario, original_name = original_name, message = message, file_digest = _config_file_hash(case_path)))
+  return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, actions = set.actions, component_options = opts, form_scenario = form_scenario, original_name = original_name, message = message, file_digest = _config_file_hash(case_path)))
 end
+
+# the scenarios block with another scenario list; the N-1 mode, exclusions,
+# event classes and remedial actions of the file stay
+_webui_with_scenarios(set::ScenarioSet, scenarios::Vector{Scenario}) = ScenarioSet(scenarios = scenarios, mode = set.mode, exclusions = set.exclusions, events = set.events, actions = set.actions)
 
 """
     handle_scenarios_save(form; ...) -> SparlectraWebUIResponse
@@ -1324,7 +1376,7 @@ function handle_scenarios_save(form::AbstractDict; output_root::AbstractString =
   set = something(scf_case_scenarios(scfcase), ScenarioSet())
   current_digest = _config_file_hash(case_path)
   if scenario === nothing
-    return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, component_options = opts, original_name = original_name, error_text = form_error, file_digest = current_digest))
+    return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, actions = set.actions, component_options = opts, original_name = original_name, error_text = form_error, file_digest = current_digest))
   end
   # lost-update guard: two tabs saving into the same SCF file must not
   # silently overwrite each other; the form carries the digest of the file
@@ -1335,14 +1387,14 @@ function handle_scenarios_save(form::AbstractDict; output_root::AbstractString =
   if !isempty(submitted_digest) && submitted_digest != current_digest
     stale_msg = "the case file changed since this form was loaded (another tab or process saved); review the list below and save again"
     record_webui_operation!(operation_log, "scenarios_save_stale"; route = route, method = "POST", user_action = true, casefile = case)
-    return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, component_options = opts, form_scenario = scenario, original_name = original_name, error_text = stale_msg, file_digest = current_digest))
+    return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, actions = set.actions, component_options = opts, form_scenario = scenario, original_name = original_name, error_text = stale_msg, file_digest = current_digest))
   end
   if scfcase.sparlectra === nothing
     return _webui_scenarios_redirect(case, "this file carries no sparlectra block (a plain PGM dataset); export the case as SCF first")
   end
   scenarios = Scenario[s for s in set.scenarios if s.name != original_name]
   push!(scenarios, scenario)
-  newset = ScenarioSet(scenarios = scenarios, mode = set.mode, exclusions = set.exclusions)
+  newset = _webui_with_scenarios(set, scenarios)
   # server-side validation: the step-1 structural rules, then the
   # net-aware step-2 rules (regulated-tap rejection names the controller)
   err_text = try
@@ -1357,7 +1409,7 @@ function handle_scenarios_save(form::AbstractDict; output_root::AbstractString =
   end
   if !isempty(err_text)
     record_webui_operation!(operation_log, "scenarios_save_rejected"; route = route, method = "POST", user_action = true, casefile = case, message = err_text)
-    return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, component_options = opts, form_scenario = scenario, original_name = original_name, error_text = err_text, file_digest = current_digest))
+    return _webui_html(render_scenarios_editor(; case = case, cases = scf_cases, scenarios = set.scenarios, actions = set.actions, component_options = opts, form_scenario = scenario, original_name = original_name, error_text = err_text, file_digest = current_digest))
   end
   scfcase.sparlectra.scenarios = scenario_set_dict(newset)
   write_scf_json(scfcase, case_path)
@@ -1389,7 +1441,7 @@ function handle_scenarios_delete(form::AbstractDict; output_root::AbstractString
   if length(remaining) == length(set.scenarios)
     return _webui_scenarios_redirect(case, string("No scenario named '", name, "' in ", case, "."))
   end
-  scfcase.sparlectra.scenarios = isempty(remaining) ? Dict{String,Any}() : scenario_set_dict(ScenarioSet(scenarios = remaining, mode = set.mode, exclusions = set.exclusions))
+  scfcase.sparlectra.scenarios = isempty(remaining) && set.mode === :explicit && isempty(set.events) && isempty(set.actions) ? Dict{String,Any}() : scenario_set_dict(_webui_with_scenarios(set, remaining))
   write_scf_json(scfcase, case_path)
   record_webui_operation!(operation_log, "scenarios_deleted"; route = route, method = "POST", user_action = true, casefile = case, scenario = name)
   return _webui_scenarios_redirect(case, string("Scenario '", name, "' deleted from ", case, "."))

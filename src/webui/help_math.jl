@@ -254,11 +254,21 @@ end
 
 Base.show(io::IO, ::MIME"text/html", m::_WebUIMathNode) = print(io, m.display ? "<p class=\"math\">" : "<span class=\"math\">", m.html, m.display ? "</p>" : "</span>")
 
+# The nodes for raw HTML, which Markdown has from Julia 1.15 on and writes
+# out as they stand; before, HTML in the text was text.
+const _WEBUI_MARKDOWN_HTML = Tuple(getfield(Markdown, n) for n in (:HTMLInline, :HTMLBlock) if isdefined(Markdown, n))
+
+_webui_is_markdown_html(x)::Bool = any(T -> x isa T, _WEBUI_MARKDOWN_HTML)
+
 # Replace every Markdown.LaTeX node of a parsed Markdown tree by its
-# converted HTML. A formula inside a paragraph, heading, emphasis, link or
+# converted HTML and every raw HTML node by its text, which the renderer
+# escapes. A formula inside a paragraph, heading, emphasis, link or
 # table cell is inline, one at block level (```` ```math ````) a display.
 function _webui_math_nodes!(x, inline::Bool)
   x isa Markdown.LaTeX && return _WebUIMathNode(_webui_tex_html(x.formula), !inline)
+  if _webui_is_markdown_html(x)
+    return x.content isa AbstractString ? String(x.content) : Markdown.Paragraph(Any[join(x.content, "\n")])
+  end
   if x isa Vector{Any}
     for i in eachindex(x)
       x[i] = _webui_math_nodes!(x[i], inline)

@@ -73,10 +73,8 @@ end
 
 Every shipped case: the MATPOWER cases under `data/mpower`, the UCTE and DTF
 demo files, the cases under `data/scf` (every `.scf.json`: the `sp_*` demo
-cases, the PST format fixture, and since 0.12.5 the feeder and Q-limit
-example cases), every SCF time series under `data/qsts` (since 0.60.0,
-recognized by its content), the plain power-grid-model files under `data/PGM`
-(`.json`), the CGMES demo deliveries, and since 0.20.0 the PowSyBl IIDM
+cases and the PST format fixture), every SCF time series under `data/qsts`
+(since 0.60.0, recognized by its content), the CGMES demo deliveries, and since 0.20.0 the PowSyBl IIDM
 files under `data/powsybl` (`.xiidm`). They are offered in the case
 chooser regardless of the cache directory and staged into the cache on
 first use
@@ -89,8 +87,6 @@ function _webui_bundled_case_options(application_root::AbstractString)::Vector{S
   # SCF time series (QSTS, 0.60.0), shipped under data/qsts: the content decides, not the name
   qsts_dir = _webui_data_dir(application_root, "qsts")
   isdir(qsts_dir) && append!(names, [name for name in readdir(qsts_dir) if _webui_is_regular_file(joinpath(qsts_dir, name)) && _webui_is_scf_series_cached(joinpath(qsts_dir, name))])
-  pgm_dir = _webui_data_dir(application_root, "PGM")
-  isdir(pgm_dir) && append!(names, [name for name in readdir(pgm_dir) if endswith(lowercase(name), ".json")])
   # the CGMES deliveries exported by Sparlectra itself (data/cgmes_demo/<case>,
   # four profile files each) are offered as one ZIP per case; the ZIP is
   # packed into the case directory on first use
@@ -156,7 +152,7 @@ const _WEBUI_SHIPPED_HASHES_FILE = joinpath("data", "shipped_hashes.toml")
 # SparlectraAdapters (data/cgmes_demo, packed as <case>_cgmes.zip). The case
 # lookup, staging, the shipped-copy refresh and the hash list of
 # tools/build_demo_cases.jl in Sparlectra use these folders.
-const _WEBUI_SHIPPED_CASE_DIRS = ["mpower", "scf", "qsts", "PGM", "powsybl", "ucte_demo", "dtf_demo"]
+const _WEBUI_SHIPPED_CASE_DIRS = ["mpower", "scf", "qsts", "powsybl", "ucte_demo", "dtf_demo"]
 # the directories a shipped file is copied from: the case folders and
 # data/webui with the warmup workloads of the provisioning
 const _WEBUI_SHIPPED_SOURCE_DIRS = vcat(_WEBUI_SHIPPED_CASE_DIRS, ["webui"])
@@ -200,16 +196,17 @@ end
 Base.showerror(io::IO, err::_WebUIShippedHashesDamaged) = print(io, err.message)
 
 """
-    _webui_shipped_hashes(application_root) -> Dict{String,Set{String}}
+    _webui_shipped_hashes(application_root; section = "files") -> Dict{String,Set{String}}
 
 The hash list `data/shipped_hashes.toml` of the package at
 `application_root`: file name in the case directory => SHA-256 (hex, see
 [`_webui_shipped_sha256`](@ref)) of every committed version of that file,
-the current one included. An absent list gives an empty table, so nothing
+the current one included. `section = "retired"` gives the files that no longer
+ship (since 2.3.0). An absent list gives an empty table, so nothing
 is refreshed. A list that does not parse or holds a value of the wrong type
 raises `_WebUIShippedHashesDamaged`.
 """
-function _webui_shipped_hashes(application_root::AbstractString)::Dict{String,Set{String}}
+function _webui_shipped_hashes(application_root::AbstractString; section::String = "files")::Dict{String,Set{String}}
   path = joinpath(application_root, _WEBUI_SHIPPED_HASHES_FILE)
   isfile(path) || return Dict{String,Set{String}}()
   parsed = try
@@ -218,8 +215,8 @@ function _webui_shipped_hashes(application_root::AbstractString)::Dict{String,Se
     err isa TOML.ParserError || rethrow()
     throw(_WebUIShippedHashesDamaged("$(path) does not parse: $(sprint(showerror, err))"))
   end
-  table = get(parsed, "files", Dict{String,Any}())
-  table isa AbstractDict || throw(_WebUIShippedHashesDamaged("$(path): [files] is not a table"))
+  table = get(parsed, section, Dict{String,Any}())
+  table isa AbstractDict || throw(_WebUIShippedHashesDamaged("$(path): [$(section)] is not a table"))
   out = Dict{String,Set{String}}()
   for (name, hashes) in table
     ok = hashes isa AbstractVector && all(h -> h isa AbstractString && occursin(r"^[0-9a-f]{64}$", h), hashes)
@@ -424,10 +421,51 @@ function _webui_refresh_shipped_copies!(application_root::AbstractString, case_d
 end
 
 """
+    _webui_retire_shipped_copies!(application_root, case_directory, operation_log; retired, today) -> Vector
+
+Put the copies of cases that no longer ship out of the case list (2.3.0).
+A case goes as a whole, with its configuration and measurement files: when
+every file of it equals a version that shipped, each is renamed to
+`<name>.replaced-<date>` (operation-log event `shipped_case_file_retired`).
+One changed or added file keeps the whole case, and so does a file that was
+put aside before and brought back. Returns `(file, kept_as)` per renamed file.
+"""
+function _webui_retire_shipped_copies!(application_root::AbstractString, case_directory::AbstractString, operation_log::AbstractString; retired::Dict{String,Set{String}} = _webui_shipped_hashes(application_root; section = "retired"), today::Date = Dates.today())
+  moved = NamedTuple{(:file, :kept_as),Tuple{String,String}}[]
+  isdir(case_directory) || return moved
+  # case14_x.scf.json, case14_x.config.yaml, ... are the files of case14_x
+  case_of(name) = String(first(split(name, '.')))
+  retired_cases = Set(case_of(name) for name in keys(retired))
+  present = filter(n -> case_of(n) in retired_cases && isfile(joinpath(case_directory, n)), readdir(case_directory))
+  set_aside = filter(contains(".replaced-"), present)
+  files = Dict{String,Vector{Tuple{String,String}}}()   # case => (file, hash)
+  for name in setdiff(present, set_aside)
+    push!(get!(files, case_of(name), Tuple{String,String}[]), (name, _webui_shipped_sha256(joinpath(case_directory, name))))
+  end
+  unchanged((name, hash)) = hash in get(retired, name, Set{String}())
+  brought_back((name, hash)) = any(n -> startswith(n, name * ".replaced-") && _webui_shipped_sha256(joinpath(case_directory, n)) == hash, set_aside)
+  going = [f for case in sort!(collect(keys(files))) if all(unchanged, files[case]) && !any(brought_back, files[case]) for f in files[case]]
+  for (name, old) in going
+    copy_path = joinpath(case_directory, name)
+    kept_as = _webui_replaced_path(copy_path, today)
+    try
+      mv(copy_path, kept_as)
+    catch err
+      _webui_expected_copy_failure(err) || rethrow()
+      record_webui_operation!(operation_log, "shipped_case_file_retire_failed"; route = "/powerflow", method = "START", user_action = false, status = "failed", file = name, message = sprint(showerror, err))
+      continue
+    end
+    record_webui_operation!(operation_log, "shipped_case_file_retired"; route = "/powerflow", method = "START", user_action = false, status = "retired", file = name, old_sha256 = old, kept_as = basename(kept_as))
+    push!(moved, (file = name, kept_as = basename(kept_as)))
+  end
+  return moved
+end
+
+"""
     _webui_stage_bundled_case!(application_root, case_directory, requested) -> Union{Nothing,String}
 
 Resolve a bare requested case NAME against the package's bundled sources
-(`data/mpower`, then `data/scf`, then `data/qsts`, then `data/PGM`, then `data/powsybl`) and
+(`data/mpower`, then `data/scf`, then `data/qsts`, then `data/powsybl`) and
 stage it into `case_directory`.
 Returns the staged (or already cached) absolute path, or `nothing` when no
 bundled source carries the name. An SCF demo case is staged WITH its
@@ -472,7 +510,7 @@ function _webui_stage_bundled_case!(application_root::AbstractString, case_direc
 end
 
 # The shipped file behind a bare case name (`data/mpower`, then `data/scf`,
-# `data/qsts`, `data/PGM`, `data/powsybl`), or nothing. Staging copies it; the format
+# `data/qsts`, `data/powsybl`), or nothing. Staging copies it; the format
 # hint reads its content while the case is not staged yet. The CGMES demo
 # ZIPs are packed on staging and have no single source file.
 function _webui_bundled_case_source(application_root::AbstractString, name::AbstractString)::Union{Nothing,String}
@@ -1041,6 +1079,18 @@ function _webui_recall_selected_case(output_root::AbstractString)::String
     _webui_unexpected_failure(err, _WEBUI_FILE_FAILURES, "recalling the selected case")
     ""
   end
+end
+
+# The remembered case for a page without `?casefile`: "" when the file is gone
+# (deleted, or no longer shipped), so the page does not preselect a case that
+# cannot run. The memory itself stays.
+function _webui_recalled_case(output_root::AbstractString, case_directory::Union{Nothing,AbstractString})::String
+  name = _webui_recall_selected_case(output_root)
+  isempty(name) && return ""
+  root = _webui_application_root()
+  _webui_cgmes_demo_folder(root, name) === nothing || return name
+  located, _ = _webui_locate_case(name, _webui_case_directory(; case_directory, application_root = root, output_root); application_root = root, stage = false)
+  return located === nothing ? "" : name
 end
 
 """
