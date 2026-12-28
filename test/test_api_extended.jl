@@ -1860,7 +1860,6 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
     # a generator outage on sp_case14 removes the only slack: the strongest
     # remaining unit takes over, the case solves, the row names the bus and
     # the summary counts it
-    @test dicts["gen"]["metadata"]["contingency_no_slack"] == 0
     @test dicts["gen"]["metadata"]["contingency_reference_taken_over"] >= 1
     @test dicts["gen"]["metadata"]["contingency_converged"] == dicts["gen"]["metadata"]["contingency_cases"]
     @test occursin("on a reference another unit took over", SparlectraApp._webui_contingency_summary(dicts["gen"]))

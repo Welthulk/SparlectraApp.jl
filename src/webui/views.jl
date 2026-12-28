@@ -2999,9 +2999,6 @@ function _webui_short_circuit_summary(result::AbstractDict)::Union{Nothing,Strin
   return head * "<code>" * _webui_escape(text) * "</code>" * badge
 end
 
-# N-1 contingency runs: one summary row with the outcome counts and the worst
-# loading. Names the slack-unit outage (a generator N-1 that removes the only
-# reference) so it does not read as a tool failure. Returns nothing otherwise.
 # the detail row of a result: the outaged elements when they are more than
 # the case name says, the overloaded branches and the buses outside the band
 function _webui_contingency_detail_row(r, ncols::Int)::String
@@ -3023,7 +3020,6 @@ function _webui_contingency_summary(result::AbstractDict)::Union{Nothing,String}
   conv = get(metadata, "contingency_converged", 0)
   isl = get(metadata, "contingency_islanded", 0)
   nonconv = get(metadata, "contingency_nonconverged", 0)
-  no_slack = get(metadata, "contingency_no_slack", 0)
   shed = get(metadata, "contingency_total_shed_mw", 0.0)
   worst = get(metadata, "contingency_worst_loading_pct", NaN)
   weighted = get(metadata, "contingency_weights_applied", false) === true
@@ -3046,8 +3042,7 @@ function _webui_contingency_summary(result::AbstractDict)::Union{Nothing,String}
   text = string(head, ": ", conv, "/", n, " converged, ", isl, " islanded (", fmt(shed), " MW shed), worst loading ", fmt(worst), "%", event_note, weight_note, screen_note, source_note)
   badge = ""
   if nonconv isa Real && nonconv > 0
-    label = no_slack isa Real && no_slack > 0 ? "$(nonconv) non-converged incl. $(no_slack) that removed the only slack with no unit left to take over" : "$(nonconv) non-converged"
-    badge = " <span class=\"status-badge status-warning\">$(label)</span>"
+    badge = " <span class=\"status-badge status-warning\">$(nonconv) non-converged</span>"
   end
   taken = get(metadata, "contingency_reference_taken_over", 0)
   taken isa Real && taken > 0 && (text = string(text, ", ", taken, " on a reference another unit took over"))
@@ -3534,7 +3529,8 @@ end
 # N-1 / scenario result table on the run result page: the browser must show WHICH case was
 # screened, not only a count. Rows come from the run's contingency_n1.csv
 # (14 classic columns, or 16 with the screening pair), ranked like
-# printContingencyResults (failures first, then severity descending); the
+# printContingencyResults (failures first, then severity descending, at
+# equal severity the larger disconnected load first); the
 # CSV artifact keeps input order and is linked as the complete list. A row
 # with a screening estimate gets an always-visible detail line (no
 # JavaScript): for a screened row the values ARE the one-step estimate,
@@ -3575,8 +3571,8 @@ function _webui_contingency_table_section(result::AbstractDict)::String
     ))
   end
   isempty(rows) && return ""
-  # failures first, then severity descending, the printContingencyResults rank
-  sort!(rows; by = r -> (isnan(r.severity) ? -Inf : -r.severity))
+  # the printContingencyResults rank
+  sort!(rows; by = r -> (isnan(r.severity) ? -Inf : -r.severity, -something(parsenum(r.shed), 0.0)))
   shown = first(rows, _WEBUI_CONTINGENCY_TABLE_MAX_ROWS)
   fmtnum(s) = begin
     v = parsenum(s)
@@ -3613,7 +3609,7 @@ function _webui_contingency_table_section(result::AbstractDict)::String
   )
   return string(
     "<section class=\"panel n1-result-table\"><h2>", string(get(metadata, "contingency_cases_source", "")) == "scenario_file_block" ? "Scenario results" : "N-1 results", "</h2>",
-    "<p>Rows ranked by severity, failures first.$(cap_note) the complete list in input order is the CSV artifact $(csv_link).</p>",
+    "<p>Rows ranked by severity, failures first, at equal severity by disconnected load.$(cap_note) the complete list in input order is the CSV artifact $(csv_link).</p>",
     "<div class=\"table-scroll\"><table><thead><tr>", header_cells, "</tr></thead><tbody>", body, "</tbody></table></div></section>",
   )
 end

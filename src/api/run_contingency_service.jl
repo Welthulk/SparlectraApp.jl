@@ -357,9 +357,6 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
   report = buildContingencyReport(results)
   csv = writeContingencyResultsCSV(joinpath(output_dir, "contingency_n1.csv"), results; format = String(config.output.csv_format))
 
-  # a slack-unit outage surfaces as "no slack bus registered"; name it so the
-  # result page does not read it as a tool failure (see the docstring)
-  n_no_slack = count(r -> r.error !== nothing && occursin("no slack bus", r.error), results)
   # cases that solved on a reference another unit took over
   n_reference_taken = count(r -> r.error !== nothing && occursin("reference taken over", r.error), results)
 
@@ -406,10 +403,6 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
     end
     println(io)
     printContingencyReport(io, report)
-    if n_no_slack > 0
-      println(io)
-      println(io, n_no_slack, " outage(s) removed the system's only voltage reference and no generating unit was left to take over (\"no slack bus registered\").")
-    end
     println(io, "Artifacts: ", basename(csv))
   end
 
@@ -421,7 +414,6 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
       "contingency_converged" => report.n_converged,
       "contingency_islanded" => report.n_islanded,
       "contingency_nonconverged" => report.n_nonconverged,
-      "contingency_no_slack" => n_no_slack,
       "contingency_reference_taken_over" => n_reference_taken,
       "contingency_total_shed_mw" => report.total_shed_load_mw,
       "contingency_worst_loading_pct" => report.worst_loading_pct,
@@ -449,7 +441,6 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
     report.n_islanded, " islanded (", round(report.total_shed_load_mw; digits = 1), " MW shed)",
     n_screened > 0 ? ", $(n_screened) screened" : "",
     weights_applied ? ", $(weighted_cases) weighted" : "",
-    n_no_slack > 0 ? ", $(n_no_slack) removed the only slack (see run.log)" : "",
     n_reference_taken > 0 ? ", $(n_reference_taken) solved on a reference another unit took over" : "",
     ".",
   )
