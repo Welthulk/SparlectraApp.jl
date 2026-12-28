@@ -11,6 +11,8 @@
 The application layer of [Sparlectra.jl](https://github.com/Welthulk/Sparlectra.jl):
 
 - the local **Web UI**: case management, runs, results and run history in the browser,
+  N-1 with [remedial actions](https://welthulk.github.io/Sparlectra.jl/contingency/)
+  and the [workshops](https://welthulk.github.io/Sparlectra.jl/workshops/) in Jupyter,
 - the **run API**: `run_sparlectra_api` and `start_powerflow_run`, one call from a case file to a run folder with its artifacts,
 - the **PowerFlow service** with its JSON and YAML serialization (`to_dict`, `to_json`, `to_yaml`),
 - the **sysimage build** (`buildSysimage`, `tools/build_sysimage.jl`) and the relocatable app build (`tools/build_app.jl`).
