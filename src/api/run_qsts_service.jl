@@ -164,7 +164,7 @@ function _qsts_run_summary(r::QstsResult)
                  for c in eachindex(e.controller_ids)]
   qvm = findfirst(==("vm_pu"), QSTS_BUS_QUANTITIES)
   qld = findfirst(==("loading_pct"), QSTS_BRANCH_QUANTITIES)
-  vm_out(v) = !isnan(v) && (v < q.vm_min_pu || v > q.vm_max_pu)
+  vm_out(v) = !isnan(v) && _outside_voltage_band(v, q.vm_min_pu, q.vm_max_pu)
   overload(v) = !isnan(v) && v > q.loading_max_pct
   violation(k) = any(i -> e.bus_reported[i] && vm_out(r.bus_values[i, qvm, k]), eachindex(e.bus_ids)) || any(j -> overload(r.branch_values[j, qld, k]), eachindex(e.branch_ids))
   durations = _qsts_step_durations(r.step_minutes, String[s.timestamp for s in r.steps])
