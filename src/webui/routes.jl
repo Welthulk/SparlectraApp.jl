@@ -181,7 +181,7 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
     # without an explicit ?casefile the run page uses
     # the case remembered by the Case page (plain nav links carry no query)
     selected_casefile = get(query, "casefile", "")
-    selected_casefile = isempty(selected_casefile) ? _webui_recall_selected_case(output_root) : _webui_remember_selected_case!(output_root, selected_casefile)
+    selected_casefile = isempty(selected_casefile) ? _webui_recalled_case(output_root, runtime === nothing ? nothing : runtime.case_directory) : _webui_remember_selected_case!(output_root, selected_casefile)
     selected_config_file = get(query, "config_file", runtime === nothing ? "" : runtime.config_file)
     case_profile = isempty(selected_casefile) ? nothing : _webui_load_case_settings(output_root, selected_casefile; config_file = selected_config_file, case_directory = runtime === nothing ? nothing : runtime.case_directory)
     return _webui_html(render_powerflow_form(;
@@ -207,7 +207,7 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
     # an explicit ?casefile updates the shared selected-case memory; without
     # one the page reopens on the remembered case
     case_page_casefile = get(query, "casefile", "")
-    case_page_casefile = isempty(case_page_casefile) ? _webui_recall_selected_case(output_root) : _webui_remember_selected_case!(output_root, case_page_casefile)
+    case_page_casefile = isempty(case_page_casefile) ? _webui_recalled_case(output_root, runtime === nothing ? nothing : runtime.case_directory) : _webui_remember_selected_case!(output_root, case_page_casefile)
     case_page_profile = isempty(case_page_casefile) ? nothing : _webui_load_case_settings(output_root, case_page_casefile; config_file = get(query, "config_file", runtime === nothing ? "" : runtime.config_file), case_directory = runtime === nothing ? nothing : runtime.case_directory)
     return _webui_html(render_case_page(;
       output_root,
@@ -224,7 +224,7 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
     # solver/output/expert options page
     _webui_log_route!(log_root, "settings_page_opened", verb, path; status = "opened")
     settings_casefile = get(query, "casefile", "")
-    settings_casefile = isempty(settings_casefile) ? _webui_recall_selected_case(output_root) : _webui_remember_selected_case!(output_root, settings_casefile)
+    settings_casefile = isempty(settings_casefile) ? _webui_recalled_case(output_root, runtime === nothing ? nothing : runtime.case_directory) : _webui_remember_selected_case!(output_root, settings_casefile)
     settings_profile = isempty(settings_casefile) ? nothing : _webui_load_case_settings(output_root, settings_casefile; config_file = get(query, "config_file", runtime === nothing ? "" : runtime.config_file), case_directory = runtime === nothing ? nothing : runtime.case_directory)
     return _webui_html(render_settings_page(;
       output_root,
@@ -485,12 +485,24 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
     return handle_webui_sysimage(; output_root, message = get(query, "message", ""))
   elseif verb == "POST" && path == "/webui/sysimage/rebuild"
     return handle_webui_sysimage_rebuild(; output_root, operation_log = log_root)
+  elseif verb == "GET" && path == "/webui/workshops"
+    get(query, "autorefresh", "") == "1" || _webui_log_route!(log_root, "workshops_page_opened", verb, path; status = "opened")
+    return handle_webui_workshops(; output_root, message = get(query, "message", ""))
+  elseif verb == "GET" && path == "/webui/workshops/open"
+    return handle_webui_workshops_open(String(get(query, "notebook", "")))
+  elseif verb == "POST" && path in ("/webui/workshops/setup", "/webui/workshops/open", "/webui/workshops/stop")
+    return handle_webui_workshops_action(basename(path), form; output_root, operation_log = log_root)
   elseif verb == "POST" && path == "/webui/heartbeat"
     runtime === nothing || _webui_record_heartbeat!(runtime)
     return SparlectraWebUIResponse(204, ""; content_type = "text/plain; charset=utf-8")
   elseif verb == "POST" && path == "/webui/shutdown"
     _webui_log_route!(log_root, "webui_shutdown_requested", verb, path; status = runtime === nothing ? "unavailable" : "accepted")
     runtime === nothing && return _webui_html(render_webui_error(503, "Web UI shutdown is unavailable outside a running server."); status = 503)
+    # Jupyter of the Workshops page ends with the server; asked here, not in
+    # the page, which may have been opened before Jupyter started
+    if _webui_jupyter_state() in (:starting, :running) && String(get(form, "jupyter_ends", "")) != "yes"
+      return _webui_html(_render_webui_stop_with_jupyter(form))
+    end
     # the Stop click carries the window geometry; saved so the next start
     # opens the window where it was (one log line, with the reason when
     # nothing was saved)

@@ -40,6 +40,9 @@ _distributed_slack_kwargs(pf) = pf.distributed_slack.enabled ? (; distributed_sl
 # single run uses), so N-1 and scenarios honour power_flow.qlimits.*
 _engine_solver_kwargs(pf) = (; _distributed_slack_kwargs(pf)..., _power_mode_kwargs(pf)..., _jacobian_reuse_kwargs(pf)..., _jacobian_fixed_pattern_kwargs(pf)..., _qlimit_solver_kwargs(pf.qlimits)...)
 
+# the table of the remedial actions of a run, one row per outage
+const _REMEDIAL_ACTIONS_FILE = "remedial_actions.csv"
+
 """
     _run_contingency_service(case_path, config_file, output_dir, run_id, kind; weights_path = nothing) -> SparlectraApiResult
 
@@ -77,15 +80,20 @@ runs the case file's own `scenarios` block through the scenario model, `external
 active the CSV gains the `screened`/`screening_estimate` columns and the
 metadata reports `contingency_screening_mode` and `contingency_screened`.
 
+A scenarios block with `actions` has them tried on every outage with a
+violation ([`runRemedialActions`](@ref)): `remedial_actions.csv` next to the
+results, the table of all trials in `run.log`, and `remedial_violated` and
+`remedial_remedied` in the metadata.
+
 `progress` (default `nothing`) is handed to [`runContingencies!`](@ref) /
 `runScenarios!` unchanged: a thread-safe callable `progress(done, total)`
-called once per finished outage or scenario. The Web UI job passes one
+called once per finished outage, scenario or trial of an action. The Web UI job passes one
 that stores the counter in the job snapshot (see `webui_jobs.jl`).
 
 `phase_callback` (default no-op) receives the run phase by name:
 `importing_case`, `solving_base_case`, `running_outages` (or
-`running_scenarios` for a file block or external scenario file) and
-`writing_artifacts`. The base case is solved inside the batch call, so
+`running_scenarios` for a file block or external scenario file),
+`trying_remedial_actions` and `writing_artifacts`. The base case is solved inside the batch call, so
 the switch to the batch phase comes with the first finished outage.
 
 Failure behavior: `contingency_unsupported_format` (not MATPOWER, CGMES,
@@ -229,6 +237,7 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
   # worker.
   batch_phase = scenario_source in ("file_block", "external_file") ? "running_scenarios" : "running_outages"
   batch_started = Ref(false)
+  remedial = nothing                              # results of the actions of a scenarios block
   batch_lock = ReentrantLock()
   batch_progress = (done, total) -> lock(batch_lock) do
     batch_started[] || (batch_started[] = true; phase_callback(batch_phase))
@@ -237,7 +246,7 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
   end
   if scenario_source in ("file_block", "external_file")
     phase_callback("solving_base_case")
-    scenario_result = try
+    scenario_result, remedial = try
       scfcase = format === :scf ? typed_case : convert_case(MatpowerAdapter(), MatpowerIO.read_case(case_path; legacy_compat = true), matpower_adapter_options(config))
       idx = ScenarioIndex(scfcase)
       set = if scenario_source == "file_block"
@@ -250,12 +259,19 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
       # distributed slack, power mode and Jacobian reuse reach the scenario
       # engine exactly as on the N-1 path below (distributed slack used to be
       # missing here while run.log announced it, #456)
-      runScenarios!(net, set; index = idx, rescue_ladder = config.contingency.rescue_ladder, maxIte = config.contingency.max_iter, base_maxIte = config.powerflow.max_iter, screening_mode = screen_mode, screening_margin_pct = screen_margin,
+      run_kwargs = (; index = idx, rescue_ladder = config.contingency.rescue_ladder, maxIte = config.contingency.max_iter, base_maxIte = config.powerflow.max_iter, screening_mode = screen_mode, screening_margin_pct = screen_margin,
         _engine_solver_kwargs(config.powerflow)...,
-        warm_active_set = config.contingency.warm_active_set, warm_cold_check = config.contingency.warm_cold_check, warm_cold_check_margin_pu = config.contingency.warm_cold_check_margin_pu, warm_note = warm_note,
+        warm_active_set = config.contingency.warm_active_set, warm_cold_check = config.contingency.warm_cold_check, warm_cold_check_margin_pu = config.contingency.warm_cold_check_margin_pu,
         events = config.contingency.events, pairs = config.contingency.pairs, progress = batch_progress)
+      rows = runScenarios!(net, set; run_kwargs..., warm_note = warm_note)
+      # the actions of the block are tried on the outages just solved
+      batch_phase = "trying_remedial_actions"
+      batch_started[] = false
+      (rows, isempty(set.actions) || isempty(rows) ? nothing : runRemedialActions(net, set; run_kwargs..., results = rows))
     catch err
       err isa PowerFlowAborted && rethrow()
+      # an abort inside a parallel batch arrives wrapped
+      Sparlectra.sparlectra_check_abort()
       # the pair cap of a file block that asks for pairs: named as such
       reason = err isa ArgumentError && occursin("max_pairs", err.msg) ? "contingency_too_many_pairs" : "invalid_case_file"
       return _api_failure(reason, sprint(showerror, err); run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
@@ -360,6 +376,8 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
   # cases that solved on a reference another unit took over
   n_reference_taken = count(r -> r.error !== nothing && occursin("reference taken over", r.error), results)
 
+  remedial === nothing || writeRemedialActionsCSV(joinpath(output_dir, _REMEDIAL_ACTIONS_FILE), remedial; format = String(config.output.csv_format))
+
   open(logfile, "a") do io
     if scenario_source == "file_block"
       println(io, "Scenarios of the case file on ", basename(case_path))
@@ -403,9 +421,19 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
     end
     println(io)
     printContingencyReport(io, report)
-    println(io, "Artifacts: ", basename(csv))
+    if remedial !== nothing
+      printRemedialActions(io, remedial; trials = true, max_rows = length(remedial))
+      println(io)
+    end
+    println(io, "Artifacts: ", basename(csv), remedial === nothing ? "" : string(", ", _REMEDIAL_ACTIONS_FILE))
   end
 
+  n_violated = remedial === nothing ? 0 : count(r -> r.status !== :not_needed, remedial)
+  n_remedied = remedial === nothing ? 0 : count(r -> r.status === :remedied, remedial)
+  if remedial !== nothing
+    base_metadata["remedial_violated"] = n_violated
+    base_metadata["remedial_remedied"] = n_remedied
+  end
   metadata = merge(
     base_metadata,
     Dict{String,Any}(
@@ -442,6 +470,7 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
     n_screened > 0 ? ", $(n_screened) screened" : "",
     weights_applied ? ", $(weighted_cases) weighted" : "",
     n_reference_taken > 0 ? ", $(n_reference_taken) solved on a reference another unit took over" : "",
+    remedial === nothing ? "" : ", remedial action found for $(n_remedied) of $(n_violated) with a violation",
     ".",
   )
   result = _api_result(

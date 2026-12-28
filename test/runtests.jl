@@ -91,6 +91,8 @@ const TEST_GROUPS = TestGroup[
   TestGroup("dtf_api_webui_integration", ["test_dtf_api_webui_integration.jl"], [:run_dtf_api_webui_integration_tests]),
   TestGroup("webui", ["test_webui.jl"], [:run_webui_fast_tests]),
   TestGroup("webui_extended", ["test_webui_extended.jl"], [:run_webui_extended_tests]),
+  TestGroup("webui_workshops", ["test_webui_workshops.jl"], [:run_webui_workshops_tests]),
+  TestGroup("remedial_actions", ["test_remedial_actions.jl"], [:run_remedial_actions_tests]),
   TestGroup("webui_state_estimation", ["test_webui.jl", "test_webui_state_estimation.jl"], [:run_webui_state_estimation_tests]),
   TestGroup("install", ["test_install.jl"], [:run_install_tests]),
   TestGroup("repository_hygiene", ["test_repository_hygiene.jl"], [:run_repository_hygiene_tests]),
@@ -107,7 +109,7 @@ const TEST_GROUPS = TestGroup[
 
 const TEST_PROFILES = Dict{Symbol,Vector{String}}(
   :fast => ["api_smoke"],
-  :webui => ["webui", "webui_extended", "webui_state_estimation"],
+  :webui => ["webui", "webui_extended", "remedial_actions", "webui_workshops", "webui_state_estimation"],
   :install => ["install"],
   :legacy => String[g.name for g in TEST_GROUPS if startswith(g.name, "legacy_")],
   :all => String[g.name for g in TEST_GROUPS if g.name != "install"],

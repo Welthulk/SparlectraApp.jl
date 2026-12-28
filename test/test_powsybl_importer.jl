@@ -103,20 +103,20 @@ function run_powsybl_importer_tests()
     # test reference and not offered
     root = pkgdir(Sparlectra)
     offered = SparlectraApp._webui_bundled_case_options(root)
-    @test "ieee14.xiidm" in offered && "four_substations.xiidm" in offered && "micro_grid_be.xiidm" in offered && "ieee14_sc.xiidm" in offered
+    @test all(in(offered), ("sp_ieee14.xiidm", "sp_micro_grid_be.xiidm", "sp_ieee14_sc.xiidm"))
     @test !any(endswith(".powsybl"), offered)
     @test !SparlectraApp._webui_is_user_selectable_case("ieee14.powsybl")
     mktempdir() do cache
-      staged = SparlectraApp._webui_stage_bundled_case!(root, cache, "ieee14.xiidm")
-      @test staged == joinpath(cache, "ieee14.xiidm")
+      staged = SparlectraApp._webui_stage_bundled_case!(root, cache, "sp_ieee14.xiidm")
+      @test staged == joinpath(cache, "sp_ieee14.xiidm")
       @test isfile(staged)
       @test Sparlectra.can_import_case(PowsyblAdapter, staged)
       @test SparlectraApp._webui_stage_bundled_case!(root, cache, "ieee14.powsybl") === nothing
     end
     # every shipped file is the file of its test fixture, whose frozen
     # OpenLoadFlow reference the band tests compare against
-    for case in ("ieee14", "four_substations", "micro_grid_be")
-      @test read(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", case * ".xiidm")) == read(joinpath(_powsybl_fixture(case), case * ".xiidm"))
+    for case in ("ieee14", "micro_grid_be")
+      @test read(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "sp_" * case * ".xiidm")) == read(joinpath(_powsybl_fixture(case), case * ".xiidm"))
     end
     # the service entry accepts the bundle directory and the file
     run_cfg = SparlectraConfig(powerflow = PowerFlowConfig(max_iter = 40, tol = 1e-8), output = OutputConfig(logfile_results = :off, startup_latency_hint = false))

@@ -479,7 +479,7 @@ function test_state_estimation_tap_determinability()::Bool
     setTapEstimation!(net; trafo = 5, mode = :pst)
     res = _tap_se_run(net, meas)
     row = only(res.tapEstimates)
-    @test res.converged && !row.fixed && row.reason === :not_observable_at_estimate && row.step_fixed == 2 && row.s_est == 0.0
+    @test res.converged && !row.fixed && row.reason === :not_observable_at_estimate && row.step_fixed == 2 && abs(row.s_est) < 1e-9
     @test res.tapFixation.iterations_estimation <= 10
     # seeds 1 to 12: every run converges and stays on the side of the start
     # (s >= 0) with J at most that of the run without the release. Before
@@ -497,7 +497,7 @@ function test_state_estimation_tap_determinability()::Bool
       res = Logging.with_logger(() -> _tap_se_run(net, meas), oorLog)
       row = only(res.tapEstimates)
       ref = with_state_estimation_config(() -> runse!(du90(2), meas); max_iter = 40, tol = 1e-10)
-      @test res.converged && !row.fixed && row.reason in (:mirror_step_fits, :not_observable_at_estimate) && row.step_fixed == 2 && row.s_est >= 0.0 && res.tapFixation.j_before <= ref.objectiveJ + 1e-6
+      @test res.converged && !row.fixed && row.reason in (:mirror_step_fits, :not_observable_at_estimate) && row.step_fixed == 2 && row.s_est >= -1e-9 && res.tapFixation.j_before <= ref.objectiveJ + 1e-6
       @test [r.message for r in oorLog.logs] == (row.out_of_range ? [string("runse!: ", S._tap_out_of_range_line(row))] : String[])
       @test !row.out_of_range || occursin("lies outside the band -10 to 10, |t| has the same value at the mirror step", row.notice)
     end

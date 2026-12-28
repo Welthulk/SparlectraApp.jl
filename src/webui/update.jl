@@ -618,7 +618,8 @@ function _webui_update_install_section(check; layout::Symbol, dir::AbstractStrin
   how = windows ?
         "The update runs in a console window of its own. If it reports the folder as in use, close the window of the old Web UI." :
         "The update runs in the background without a terminal; the log named below shows its progress, and the new Web UI writes its output there too."
-  head = "<h2>Install update</h2><p><strong>Install update</strong> stops this Web UI, runs <code>$(e(script))</code> of this copy unattended and starts the new version; the browser window opens again when it is ready. $(how)</p>$(facts)"
+  jupyter = _webui_jupyter_state() in (:starting, :running) ? "<div class=\"alert warning\" role=\"status\">Jupyter is running and ends with this Web UI. Save your notebooks first.</div>" : ""
+  head = "<h2>Install update</h2><p><strong>Install update</strong> stops this Web UI, runs <code>$(e(script))</code> of this copy unattended and starts the new version; the browser window opens again when it is ready. $(how)</p>$(jupyter)$(facts)"
   active_job && return head * "<div class=\"alert warning\" role=\"status\">A run is active. The update can be installed when it has finished or was aborted.</div>"
   sysimage_busy && return head * "<div class=\"alert warning\" role=\"status\">A sysimage build is running. The update can be installed when it has finished.</div>"
   form = string(

@@ -1068,7 +1068,7 @@ form:
         # looked up as a MATPOWER case to download, and the run service had
         # no branch for the format), and a measurement set generated for it
         # estimates; a name that is not there is a plain not-found
-        iidm_source = joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "ieee14.xiidm")
+        iidm_source = joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "sp_ieee14.xiidm")
         iidm_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/import-cases", Dict("casefiles" => [SparlectraApp.WebUICaseUpload("ieee14.xiidm", read(iidm_source))]); output_root, runtime)
         @test iidm_response.status == 303
         @test isfile(joinpath(case_directory, "ieee14.xiidm"))
@@ -1173,7 +1173,7 @@ form:
         @test sc_data["metadata"]["sc_sources_with_data"] == 5 && sc_data["metadata"]["sc_flagged_rows"] == 0
         @test sc_data["message"] == "Short circuit completed."
         # the shipped demo file with short-circuit data runs the same way
-        sc_shipped = sc_run(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "ieee14_sc.xiidm"), "shipped")
+        sc_shipped = sc_run(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "sp_ieee14_sc.xiidm"), "shipped")
         @test sc_shipped["status"] == "succeeded"
         @test sc_shipped["metadata"]["sc_sources_with_data"] == 5 && sc_shipped["metadata"]["sc_flagged_rows"] == 0
         # the Short circuit button knows the three states before a run: not
@@ -2164,7 +2164,7 @@ form:
       end
       # a Markdown report renders (heading, table), HTML inside it is escaped, the mime type names the format
       markdown_path = joinpath(result["output_dir"], "note.md")
-      write(markdown_path, "# Heading\n\n| bus | vm |\n|---|---|\n| 1 | 1.02 |\n\nText with <script>alert(1)</script>.\n")
+      write(markdown_path, "# Heading\n\n| bus | vm |\n|---|---|\n| 1 | 1.02 |\n\nText with <script>alert(1)</script>.\n\n<div onclick=\"x()\">\nblock\n</div>\n\n- <img src=x>\n")
       markdown_artifact = only(artifact for artifact in list_powerflow_artifacts(run_id) if artifact["name"] == "note.md")
       @test markdown_artifact["mime_type"] == "text/markdown"
       markdown_html = String(SparlectraApp.handle_powerflow_artifact(run_id, "note.md").body)
@@ -2174,6 +2174,8 @@ form:
       @test occursin("1.02", markdown_html)
       @test !occursin("<script>alert", markdown_html)
       @test occursin("&lt;script&gt;", markdown_html)
+      @test !occursin("<div onclick", markdown_html) && !occursin("<img src=x", markdown_html)
+      @test occursin("&lt;div onclick", markdown_html) && occursin("&lt;img src", markdown_html)
       @test occursin("href=\"note.md?raw=1\"", markdown_html)
       markdown_raw_html = String(SparlectraApp.handle_powerflow_artifact(run_id, "note.md"; raw = true).body)
       @test occursin("class=\"artifact-text\"", markdown_raw_html)
@@ -3736,13 +3738,13 @@ function _webui_short_circuit_status_tests()
         case = scf("sp_case60.scf.json")
         first_run = start(case)
         box = boxes(case, first_run)["branch:72"]
-        tap = only(t for t in box["taps"] if t["name"] == "131.phase")
+        tap = only(t for t in box["taps"] if t["name"] == "132.phase")
         @test (tap["low"], tap["high"], tap["held"]) == (-12, 12, false)
         # the step its control ended at, not the one of the case
         @test row(box, "phase tap")[3] == string(tap["step"]) != "0"
         @test row(box, "phase tap control")[2] == "automatic"
-        held = operate(first_run["run_id"], "tap:131.phase=4")
-        @test ran(held) == ["131.phase=4"]
+        held = operate(first_run["run_id"], "tap:132.phase=4")
+        @test ran(held) == ["132.phase=4"]
         box = boxes(case, held)["branch:72"]
         @test row(box, "phase shift")[3] == "4.00 deg" && row(box, "phase tap")[3] == "4"
         @test row(box, "phase tap control")[2] == "set by hand"
@@ -3750,9 +3752,9 @@ function _webui_short_circuit_status_tests()
         # several changes in one run; the phase step set before stays
         ratio = first(t for b in values(boxes(case, held)) for t in get(b, "taps", []) if endswith(t["name"], ".ratio") && t["low"] <= 1 <= t["high"])
         switched = operate(held["run_id"], "switch:$(line).to=open", "tap:$(ratio["name"])=1")
-        @test ran(switched) == ["131.phase=4", "$(ratio["name"])=1"]
+        @test ran(switched) == ["132.phase=4", "$(ratio["name"])=1"]
         @test SparlectraApp._webui_run_switch_positions(switched["output_dir"], case) == ["$(line).to=open"]
-        back = operate(switched["run_id"], "tap:131.phase=case")
+        back = operate(switched["run_id"], "tap:132.phase=case")
         @test ran(back) == ["$(ratio["name"])=1"]
         @test SparlectraApp._webui_run_switch_positions(back["output_dir"], case) == ["$(line).to=open"]
 

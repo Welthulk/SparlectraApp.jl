@@ -1408,10 +1408,10 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
             @test !occursin("Q-limit handling: disabled\nQ-limit diagnostics: skipped", run_log) || occursin("Inner PF active-set Q-limit switching: disabled for classical outer-loop solve", run_log)
           end
         end
-        # a run that stops at the pass limit says so: the shipped Zeng case
+        # a run that stops at the pass limit says so: the Zeng case
         # needs two Q-limit updates in classic_one_at_a_time, one pass is
         # allowed (power_flow.qlimits.classic_max_passes)
-        zeng = joinpath(pkgdir(Sparlectra), "data", "scf", "case14_zeng_p306_one_at_a_time_C.scf.json")
+        zeng = joinpath(pkgdir(Sparlectra), "test", "fixtures", "scf", "case14_zeng.scf.json")
         limit_run = start_powerflow_run(Dict(
           "casefile" => zeng,
           "config_file" => config_file,
