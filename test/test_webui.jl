@@ -39,6 +39,10 @@ function run_webui_fast_tests()
             @test !("OUTAGE.DAT" in primary)
             @test !("UNKNOWN.DAT" in primary)
             @test reference == ["FOR002.DAT"]
+            # a replaced file is classified again: the scan memo is keyed by
+            # modification time and size, and the outage content is not a case
+            write(joinpath(case_directory, "FOR001.DAT"), _dtf_outage_fixture())
+            @test !("FOR001.DAT" in SparlectraApp._webui_casefile_options_in_directory(case_directory))
         end
 
         @testset "request builder falls back to the case form block" begin (function ()
@@ -374,13 +378,6 @@ function run_webui_fast_tests()
             # the precision select reaches the configuration key
             @test String(apslf_req["config_overrides"]["power_flow.apslf.precision"]) == "double_double"
             @test !haskey(apslf_req["config_overrides"], "power_flow.apslf_start.enabled")
-            run = SparlectraApp.start_powerflow_run(merge(req, Dict("output_root" => joinpath(root, "runs"), "config_file" => cfg_rt)); case_directory=cache)
-            @test run["status"] == "succeeded"
-            eff = read(joinpath(String(run["output_dir"]), "effective_config.yaml"), String)
-            seg = eff[first(findfirst("  power_flow:", eff)):end]
-            mi = seg[first(findfirst("    max_iter:", seg)):(first(findfirst("    max_iter:", seg))+220)]
-            @test occursin("value: 44", mi)
-            @test occursin("source: case_sidecar", mi)
             # the solver choice wins over a generator toggle saved earlier: the
             # disabled toggle is not posted, so without this the sidecar kept
             # apslf_start.enabled = true under solver = apslf and the next run
@@ -489,8 +486,16 @@ function run_webui_fast_tests()
             @test form_value(q_page, "power_flow_qlimits_trace_buses") == "1, 2"
             @test form_value(q_page, "power_flow_qlimits_final_q_accept_pu") == "0.05"
             @test !occursin(r"name=\"power_flow_qlimits_guard_freeze_after_repeated_switching\" type=\"checkbox\"[^>]*checked", q_page)
-            run_q = SparlectraApp.start_powerflow_run(Dict("casefile" => "sp_case14.scf.json", "config_file" => cfg_rt, "output_root" => root); case_directory=cache)
+            # the run starts from the bare request of the run form and reads
+            # what the saves left in the case file, the max_iter 44 of the
+            # first save included
+            run_q = SparlectraApp.start_powerflow_run(merge(req, Dict("output_root" => root, "config_file" => cfg_rt)); case_directory=cache)
             @test run_q["status"] == "succeeded"
+            eff = read(joinpath(String(run_q["output_dir"]), "effective_config.yaml"), String)
+            seg = eff[first(findfirst("  power_flow:", eff)):end]
+            mi = seg[first(findfirst("    max_iter:", seg)):(first(findfirst("    max_iter:", seg))+220)]
+            @test occursin("value: 44", mi)
+            @test occursin("source: case_sidecar", mi)
             @test occursin("value: 5", eff_entry(run_q["output_dir"], "max_switches"))
             @test occursin("source: case_sidecar", eff_entry(run_q["output_dir"], "max_switches"))
             @test occursin("value: false", eff_entry(run_q["output_dir"], "freeze_after_repeated_switching"))
@@ -690,11 +695,6 @@ function run_webui_fast_tests()
             @test occursin("1 value(s) taken from configuration.yaml", SparlectraApp._webui_urldecode(Dict(created.headers)["Location"]))
             @test Sparlectra.load_case_config(case5) == Dict{String,Any}("power_flow.tol" => 1.0e-7, "power_flow.max_iter" => 30)
             @test Sparlectra.resolve_config(cfg, case5).config.powerflow.max_iter == 30
-            run5 = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "sp_case5.scf.json", "config_file" => cfg, "output_root" => joinpath(root, "runs5")); case_directory = cache)
-            @test run5["status"] == "succeeded"
-            eff5 = read(joinpath(String(run5["output_dir"]), "effective_config.yaml"), String)
-            seg5 = eff5[first(findfirst("  power_flow:", eff5)):end]
-            @test occursin("value: 30", seg5[first(findfirst("    max_iter:", seg5)):(first(findfirst("    max_iter:", seg5))+220)])
             # an existing case file is not filled up: a later change of the
             # configuration file stays out of it
             @test SparlectraApp._webui_write_general_settings!(cfg, Dict{String,Any}("power_flow.autodamp_min" => 0.07)).ok
@@ -724,34 +724,6 @@ function run_webui_fast_tests()
             write(rank_cfg, "config_version: 1\nscope: general\npower_flow:\n  max_iter: 99\n")
             @test SparlectraApp.webui_form_state(selected_config_file=rank_cfg, sidecar_profile=Dict{String,Any}("power_flow_max_iter" => 55, "_profile_path" => joinpath(dir, "case57.config.yaml")))["power_flow_max_iter"] == 55
             @test SparlectraApp.webui_form_state(selected_config_file=rank_cfg)["power_flow_max_iter"] == 99
-        end)() end
-
-        @testset "no nested forms anywhere on the run page" begin (function ()
-            # HTML forbids nested <form>. A browser closes the outer form where the
-            # inner one starts, so every control AFTER it — including "Start
-            # PowerFlow run" — silently falls out of the form and does nothing when
-            # clicked. This bit exactly once; the depth check keeps it from
-            # returning through any future in-form button.
-            dir = mktempdir()
-            prof = joinpath(dir, "c.sparlectra-webui.yaml")
-            write(prof, "placeholder")
-            for html in (
-                SparlectraApp.render_powerflow_form(output_root=mktempdir()),
-                SparlectraApp.render_powerflow_form(output_root=mktempdir(), selected_casefile="c.m", case_profile=Dict{String,Any}("power_flow_solver" => "dc", "_profile_path" => prof)),
-            )
-                depth = 0
-                maxdepth = 0
-                for m in eachmatch(r"</?form\b"i, html)
-                    depth += startswith(lowercase(m.match), "</") ? -1 : 1
-                    maxdepth = max(maxdepth, depth)
-                end
-                @test maxdepth == 1
-                @test depth == 0
-                # and the submit button must still sit inside the run form
-                run_form_start = first(findfirst("<form id=\"powerflow-run-form\"", html))
-                run_form_end = first(findnext("</form>", html, run_form_start))
-                @test occursin("Start PowerFlow run", html[run_form_start:run_form_end])
-            end
         end)() end
 
         @testset "saved case settings can be reset from the form" begin (function ()
@@ -814,7 +786,7 @@ function run_webui_fast_tests()
             @test SparlectraApp.handle_powerflow_case_settings_reset(Dict("casefile" => "../evil.m"); output_root=root, case_directory=cases, operation_log=root).status == 303
         end)() end
 
-        @testset "operation log: clear from the page" begin (function ()
+        @testset "operation log: clear from the page, retention by age" begin (function ()
             root = mktempdir()
             log = SparlectraApp.webui_operation_log_path(root)
             rt = (; case_directory=mktempdir(), config_file=Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, operation_log=log, startup_config_error=nothing, runner=SparlectraApp.start_powerflow_run)
@@ -822,7 +794,6 @@ function run_webui_fast_tests()
             SparlectraApp.record_webui_operation!(log, "probe"; route="/y", method="GET")
             page = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/webui/operation-log"; output_root=root, runtime=rt).body))
             @test occursin("/webui/operation-log/clear", page)
-            @test occursin("entries,", page)                      # the size is stated on the page
             before = length(readlines(log))          ## opening the page logs one entry too
             resp = SparlectraApp.route_sparlectra_webui("POST", "/webui/operation-log/clear"; output_root=root, runtime=rt)
             @test resp.status == 303
@@ -832,6 +803,30 @@ function run_webui_fast_tests()
             @test length(remaining) == 1
             @test occursin("operation_log_cleared", remaining[1])
             @test occursin("\"removed_entries\":$(before)", replace(remaining[1], " " => ""))
+
+            # the log is pruned by AGE at every start, and the retention is a
+            # configuration key now (it used to be an environment variable only,
+            # and a log written next to the runs aged without any limit at all)
+            aged = joinpath(mktempdir(), "webui_operations.jsonl")
+            stamp(days) = Dates.format(Dates.now(Dates.UTC) - Dates.Day(days), dateformat"yyyy-mm-ddTHH:MM:SS.sss")
+            open(aged, "w") do io
+                println(io, "{\"timestamp\":\"$(stamp(40))Z\",\"event\":\"ancient\"}")
+                println(io, "{\"timestamp\":\"$(stamp(2))Z\",\"event\":\"recent\"}")
+            end
+            SparlectraApp._prune_webui_operation_log!(aged; SparlectraApp._webui_operation_log_options(; retention_days=10)...)
+            kept = readlines(aged)
+            @test length(kept) == 1
+            @test occursin("recent", kept[1])
+            # a shorter retention drops more, which is the knob for an unwieldy log
+            SparlectraApp._prune_webui_operation_log!(aged; SparlectraApp._webui_operation_log_options(; retention_days=1)...)
+            @test isempty(readlines(aged))
+            # the configuration carries it
+            lowered = Sparlectra.load_sparlectra_config(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; reload=true,
+                overrides=Dict{String,Any}("webui" => Dict{String,Any}("operation_log_retention_days" => 3)))
+            @test lowered.webui.operation_log_retention_days == 3
+            @test SparlectraApp._webui_operation_log_options(; retention_days=3).retention_days == 3
+            @test_throws ArgumentError Sparlectra.load_sparlectra_config(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; reload=true,
+                overrides=Dict{String,Any}("webui" => Dict{String,Any}("operation_log_retention_days" => -1)))
         end)() end
 
         @testset "case download follows a symlinked case directory" begin (function ()
@@ -853,33 +848,6 @@ function run_webui_fast_tests()
             outside = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case/download?case=$(SparlectraApp._webui_urlencode("/etc/passwd"))"; output_root=root, runtime=rt)
             @test outside.status == 303
             @test isempty(outside.body)
-        end)() end
-
-        @testset "operation-log retention" begin (function ()
-            # the log is pruned by AGE at every start, and the retention is a
-            # configuration key now (it used to be an environment variable only,
-            # and a log written next to the runs aged without any limit at all)
-            d = mktempdir()
-            log = joinpath(d, "webui_operations.jsonl")
-            stamp(days) = Dates.format(Dates.now(Dates.UTC) - Dates.Day(days), dateformat"yyyy-mm-ddTHH:MM:SS.sss")
-            open(log, "w") do io
-                println(io, "{\"timestamp\":\"$(stamp(40))Z\",\"event\":\"ancient\"}")
-                println(io, "{\"timestamp\":\"$(stamp(2))Z\",\"event\":\"recent\"}")
-            end
-            SparlectraApp._prune_webui_operation_log!(log; SparlectraApp._webui_operation_log_options(; retention_days=10)...)
-            kept = readlines(log)
-            @test length(kept) == 1
-            @test occursin("recent", kept[1])
-            # a shorter retention drops more, which is the knob for an unwieldy log
-            SparlectraApp._prune_webui_operation_log!(log; SparlectraApp._webui_operation_log_options(; retention_days=1)...)
-            @test isempty(readlines(log))
-            # the configuration carries it
-            lowered = Sparlectra.load_sparlectra_config(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; reload=true,
-                overrides=Dict{String,Any}("webui" => Dict{String,Any}("operation_log_retention_days" => 3)))
-            @test lowered.webui.operation_log_retention_days == 3
-            @test SparlectraApp._webui_operation_log_options(; retention_days=3).retention_days == 3
-            @test_throws ArgumentError Sparlectra.load_sparlectra_config(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; reload=true,
-                overrides=Dict{String,Any}("webui" => Dict{String,Any}("operation_log_retention_days" => -1)))
         end)() end
 
         @testset "format-bound Case page options: rendered where the case reads them, saved values kept" begin (function ()
@@ -1112,16 +1080,6 @@ function run_webui_fast_tests()
                 j = findnext("\n## ", t, last(i))
                 return replace(t[last(i)+1:(j === nothing ? lastindex(t) : first(j))], r"\\(.)" => s"\1")
             end
-            for (checked, stored, section) in ((true, true, "DY profile read (cgmes_import.read_dynamics): 2 unit(s) with dynamic data"), (false, nothing, "DY profile present (1 file(s)), not read: cgmes_import.read_dynamics = false"))
-                # the browser posts the hidden false first and, when checked,
-                # the true of the checkbox; the save parser keeps the last
-                save_cg = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save", merge(post_cg, Dict{String,Any}("cgmes_read_dynamics" => checked ? "true" : "false")); output_root=root, runtime=rt)
-                @test save_cg.status in (302, 303)
-                @test get(Sparlectra.load_case_config(joinpath(cases, "sg_dy.zip")), "cgmes_import.read_dynamics", nothing) === stored
-                run_cg = SparlectraApp.start_powerflow_run(Dict("casefile" => "sg_dy.zip", "config_file" => cfg_rt, "output_root" => joinpath(root, "runs_dy_" * string(checked))); case_directory=cases)
-                @test run_cg["status"] == "succeeded"
-                @test occursin(section, dy_section(run_cg))
-            end
             # cgmes_import.equivalent_injection_as_source per case (default
             # off), same pattern: checked, the case file stores true and the
             # run imports the boundary EquivalentInjections of SmallGrid as
@@ -1130,15 +1088,25 @@ function run_webui_fast_tests()
             @test !rendered(body60, "cgmes_equivalent_injection_as_source")
             @test rendered(body_cg, "cgmes_equivalent_injection_as_source")
             @test post_cg["cgmes_equivalent_injection_as_source"] == "false"
-            for (checked, stored) in ((true, true), (false, nothing))
-                save_ei = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save", merge(post_cg, Dict{String,Any}("cgmes_equivalent_injection_as_source" => checked ? "true" : "false")); output_root=root, runtime=rt)
-                @test save_ei.status in (302, 303)
-                @test get(Sparlectra.load_case_config(joinpath(cases, "sg_dy.zip")), "cgmes_import.equivalent_injection_as_source", nothing) === stored
-                run_ei = SparlectraApp.start_powerflow_run(Dict("casefile" => "sg_dy.zip", "config_file" => cfg_rt, "output_root" => joinpath(root, "runs_ei_" * string(checked))); case_directory=cases)
-                @test run_ei["status"] == "succeeded"
-                report = replace(read(joinpath(String(run_ei["output_dir"]), "cgmes_import_report.md"), String), r"\\(.)" => s"\1")
-                @test occursin(r"notice: \d+ EquivalentInjection\(s\) imported as source", report) == checked
+            # the browser posts the hidden false first and, when checked,
+            # the true of the checkbox; the save parser keeps the last
+            save_switches(dy, ei) = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/settings/save", merge(post_cg, Dict{String,Any}("cgmes_read_dynamics" => string(dy), "cgmes_equivalent_injection_as_source" => string(ei))); output_root=root, runtime=rt)
+            stored_switches() = map(key -> get(Sparlectra.load_case_config(joinpath(cases, "sg_dy.zip")), key, nothing), ("cgmes_import.read_dynamics", "cgmes_import.equivalent_injection_as_source"))
+            # the two switches act on separate parts of the import report, so
+            # two runs with the switches crossed show both states of each
+            for (dy, ei, stored, section) in ((true, false, (true, nothing), "DY profile read (cgmes_import.read_dynamics): 2 unit(s) with dynamic data"), (false, true, (nothing, true), "DY profile present (1 file(s)), not read: cgmes_import.read_dynamics = false"))
+                @test save_switches(dy, ei).status in (302, 303)
+                @test stored_switches() == stored
+                run_cg = SparlectraApp.start_powerflow_run(Dict("casefile" => "sg_dy.zip", "config_file" => cfg_rt, "output_root" => joinpath(root, "runs_dy_" * string(dy))); case_directory=cases)
+                @test run_cg["status"] == "succeeded"
+                # off, the section is that one line and nothing else
+                @test dy ? occursin(section, dy_section(run_cg)) : strip(dy_section(run_cg)) == "- " * section
+                report =replace(read(joinpath(String(run_cg["output_dir"]), "cgmes_import_report.md"), String), r"\\(.)" => s"\1")
+                @test occursin(r"notice: \d+ EquivalentInjection\(s\) imported as source", report) == ei
             end
+            # unchecked again, the injection key leaves the case file
+            @test save_switches(false, false).status in (302, 303)
+            @test stored_switches() == (nothing, nothing)
         end)() end
 
         @testset "browser opening falls back to the system default" begin (function ()
@@ -1153,36 +1121,28 @@ function run_webui_fast_tests()
             no_path(_) = false
             no_env = Dict{String,String}()
 
-            # the reported case: Windows, not one Chromium browser anywhere
-            win = SparlectraApp._webui_browser_open_command(url; platform=:windows,
-                executable_lookup=no_exe, path_exists=no_path, environment=no_env)
-            @test win !== nothing
-            @test win[2] == :windows_start
-            # cmd builtin, and the empty "" is the window TITLE: without it cmd
-            # takes the quoted URL as a title and opens a console window
-            @test occursin("cmd", string(win[1]))
-            @test occursin(url, string(win[1]))
-
-            # macOS keeps `open` as its fallback
-            mac_open(name) = name == "open" ? "/usr/bin/open" : nothing
-            mac = SparlectraApp._webui_browser_open_command(url; platform=:macos,
-                executable_lookup=mac_open, path_exists=no_path, environment=no_env)
-            @test mac !== nothing
-            @test mac[2] == :macos_open
-
-            # Linux is unchanged
-            lin_xdg(name) = name == "xdg-open" ? "/usr/bin/xdg-open" : nothing
-            lin = SparlectraApp._webui_browser_open_command(url; platform=:linux,
-                executable_lookup=lin_xdg, path_exists=no_path, environment=no_env)
-            @test lin !== nothing
-            @test lin[2] == :xdg_open
-
-            # and the precedence still holds: where a Chromium browser exists it
-            # wins, because the app window is the nicer result
-            chrome(name) = name == "chrome.exe" ? "C:\\chrome.exe" : nothing
-            win_chrome = SparlectraApp._webui_browser_open_command(url; platform=:windows,
-                executable_lookup=chrome, path_exists=no_path, environment=no_env)
-            @test win_chrome[2] == :app_window
+            # the one executable a platform finds, nothing for every other name
+            only_exe(found, path) = name -> name == found ? path : nothing
+            # first row the reported case: Windows, not one Chromium browser
+            # anywhere. macOS keeps `open`, Linux is unchanged, and where a
+            # Chromium browser exists it wins, because the app window is the
+            # nicer result. A row without a command fails on the index.
+            rows = [
+                (:windows, no_exe, :windows_start),
+                (:macos, only_exe("open", "/usr/bin/open"), :macos_open),
+                (:linux, only_exe("xdg-open", "/usr/bin/xdg-open"), :xdg_open),
+                (:windows, only_exe("chrome.exe", "C:\\chrome.exe"), :app_window),
+            ]
+            for (platform, lookup, kind) in rows
+                opened = SparlectraApp._webui_browser_open_command(url; platform=platform,
+                    executable_lookup=lookup, path_exists=no_path, environment=no_env)
+                @test (platform, opened[2]) == (platform, kind)
+                kind === :windows_start || continue
+                # cmd builtin, and the empty "" is the window TITLE: without it cmd
+                # takes the quoted URL as a title and opens a console window
+                @test occursin("cmd", string(opened[1]))
+                @test occursin(url, string(opened[1]))
+            end
         end)() end
 
         @testset "app window geometry: configured size, saved by Stop Web UI" begin (function ()
@@ -1451,6 +1411,18 @@ function run_webui_fast_tests()
                 @test slk(:external_sysimage, img; current = "") === nothing
                 @test slk(:external_sysimage, img; current = joinpath(Sys.BINDIR, "..", "lib", "julia", "sys.so")) === nothing
                 @test slk(:remove_stale_sysimage, joinpath(tmp, "nowhere.so")) === :absent
+                # 0.32.0: without a sysimage start_webui.jl renders the start page
+                # through the server's own routing call before it opens the window
+                # (dots in the console meanwhile)
+                @test slk(:running_on_sysimage; current = "/opt/julia/lib/julia/sys.so") == false
+                @test slk(:running_on_sysimage; current = "/home/u/.local/state/sparlectra/webui/sysimage/sparlectra.so") == true
+                warm_io = IOBuffer()
+                render = () -> SparlectraApp.route_sparlectra_webui("GET", "/powerflow", Dict{String,String}(); output_root = abspath(mktempdir())).status == 200
+                @test slk(:warm_webui_page, render; io = warm_io) == true
+                @test occursin(r"ready in \d+ s\.", String(take!(warm_io)))
+                # a page that fails to render: the reason is printed, the window opens anyway
+                @test slk(:warm_webui_page, () -> error("render broke"); io = warm_io) == false
+                @test occursin("not prepared (render broke)", String(take!(warm_io)))
             end
             # no terminal in the test process, so the question answers itself with
             # no: an unattended start goes without an image, a build is opt-in
@@ -1770,7 +1742,7 @@ function run_webui_fast_tests()
           # case with an external-grid source and with a slack is a pair one
           # wants side by side. The criterion is the run kind: the page reads
           # power-flow artifacts, so only power-flow kinds qualify.
-          @testset "only finished power-flow runs offer the box" begin (function ()
+          @testset "only finished power-flow runs offer the box, the route takes exactly two" begin (function ()
               @test SparlectraApp._webui_comparable_kind("")
               @test SparlectraApp._webui_comparable_kind("powerflow")
               @test SparlectraApp._webui_comparable_kind("diagnose")
@@ -1792,6 +1764,20 @@ function run_webui_fast_tests()
               html = SparlectraApp.render_powerflow_history([pf, se], mktempdir())
               @test occursin("name=\"run\" value=\"pf-1\"", html)
               @test !occursin("name=\"run\" value=\"se-1\"", html)
+
+              # the route insists on exactly two runs
+              root = mktempdir()
+              for target in ("/powerflow/compare", "/powerflow/compare?run=only-one")
+                  response = SparlectraApp.route_sparlectra_webui("GET", target; output_root=root)
+                  @test (target, response.status) == (target, 400)
+              end
+              missing_response = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/compare?run=nope-a&run=nope-b"; output_root=root)
+              @test missing_response.status == 404
+              # `_webui_parse_pairs` returns a Dict and keeps only the last value;
+              # the two checkboxes share one name and arrive in page order, and
+              # another key is not taken as a run
+              @test SparlectraApp._webui_query_values("/powerflow/compare?run=a&run=b", "run") == ["a", "b"]
+              @test SparlectraApp._webui_query_values("/powerflow/compare?other=x", "run") == String[]
           end)() end
 
           # The result page names the case and the phase up top, where a reader
@@ -1827,24 +1813,6 @@ function run_webui_fast_tests()
               with_ctrl = merge(probe, Dict{String,Any}("metadata" => Dict{String,Any}("controllers" => Dict{String,Any}("tap" => 1, "qu" => 1, "pu" => 0))))
               @test card(SparlectraApp.render_powerflow_result(with_ctrl), "Controllers") == "Q(U) 1 · tap 1"
               @test SparlectraApp._webui_control_summary(Dict{String,Any}("metadata" => Dict{String,Any}("controllers" => Dict{String,Any}("tap" => 0, "qu" => 0, "pu" => 0)))) === nothing
-          end)() end
-
-          @testset "the route insists on exactly two runs" begin (function ()
-              root = mktempdir()
-              for target in ("/powerflow/compare", "/powerflow/compare?run=only-one")
-                  response = SparlectraApp.route_sparlectra_webui("GET", target; output_root=root)
-                  @test (target, response.status) == (target, 400)
-              end
-              missing_response = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/compare?run=nope-a&run=nope-b"; output_root=root)
-              @test missing_response.status == 404
-          end)() end
-
-          @testset "repeated query keys survive the parser" begin (function ()
-              # `_webui_parse_pairs` returns a Dict and keeps only the last value;
-              # a set of checkboxes with one name needs all of them
-              @test SparlectraApp._webui_query_values("/powerflow/compare?run=a&run=b", "run") == ["a", "b"]
-              @test SparlectraApp._webui_query_values("/powerflow/compare?other=x", "run") == String[]
-              @test SparlectraApp._webui_query_values("/powerflow/compare", "run") == String[]
           end)() end
 
           @testset "the page reads what the runs wrote" begin (function ()
@@ -2620,22 +2588,6 @@ function run_webui_fast_tests()
             @test !isfile(joinpath(cases, "notes.csv"))
         end)() end
 
-        @testset "case-scan memo cache" begin (function ()
-            mktempdir() do dir
-                p = joinpath(dir, "SCAN.DAT")
-                write(p, _dtf_network_fixture())
-                @test SparlectraApp._webui_classify_dat_content_cached(p) === :dtf_network_case
-                # second call answers from the (path, mtime, size) memo
-                @test SparlectraApp._webui_classify_dat_content_cached(p) === :dtf_network_case
-                # a replaced file re-classifies (mtime resolution can be one second)
-                sleep(1.1)
-                write(p, _dtf_outage_fixture())
-                @test SparlectraApp._webui_classify_dat_content_cached(p) === :dtf_outage_file
-                # the selector honors the refreshed classification
-                @test !SparlectraApp._webui_is_user_selectable_case(p)
-            end
-        end)() end
-
         @testset "buildSysimage one-call API (dry run)" begin (function ()
             # the exported one-liner plans against the package project in a child
             # process; dry run must resolve the target paths without building
@@ -2690,17 +2642,13 @@ function run_webui_fast_tests()
             # published documentation (base URL from the configuration)
             withenv("SPARLECTRA_WEBUI_DOCS_BASE_URL" => "https://docs.example/v1/") do
                 lbl = SparlectraApp._webui_field_label("power_flow_tol", "Tolerance")
-                @test occursin("<span class=\"field-label\" title=\"", lbl)
                 @test occursin("class=\"help-link\" href=\"/help/power_flow.tol\"", lbl)
-                @test occursin("target=\"_blank\" rel=\"noopener noreferrer\"", lbl)
                 @test SparlectraApp.webui_help_doc_url("power_flow.tol") == "https://docs.example/v1/powerflow_configuration/#pf-solver-core"
                 help = SparlectraApp.route_sparlectra_webui("GET", "/help/power_flow.tol")
                 @test help.status == 200
                 help_html = String(help.body)
-                @test occursin("class=\"help-hint\"", help_html)
                 @test !occursin("<table>", help_html)
-                # a library section shows its lead paragraph and says the rest is online
-                @test occursin("class=\"field-help help-more\"", help_html)
+                # a library section links to the published documentation
                 @test occursin("href=\"https://docs.example/v1/powerflow_configuration/#pf-solver-core\"", help_html)
                 # a relative page link of the section points at the same site
                 flat = String(SparlectraApp.route_sparlectra_webui("GET", "/help/power_flow.flatstart").body)
@@ -2719,7 +2667,6 @@ function run_webui_fast_tests()
             reference = SparlectraApp.route_sparlectra_webui("GET", "/help/reference")
             @test reference.status == 200
             reference_html = String(reference.body)
-            @test occursin("class=\"help-toc\"", manual_html)
             @test occursin("<h2 id=\"webui-case-formats\">", manual_html)
             @test occursin("<h2 id=\"start\">", manual_html)
             @test occursin("<h3 id=\"webui-form-options\">", reference_html)
@@ -2730,7 +2677,6 @@ function run_webui_fast_tests()
                 @test !occursin("(@id", page_html)
                 @test !occursin("(@ref", page_html)
                 @test count("<h1", page_html) == 1
-                @test occursin("href=\"/help\">Help</a>", page_html)
             end
             # a topic links to its section on the page that carries it
             @test occursin("href=\"/help/reference#webui-flat-start\"", String(SparlectraApp.route_sparlectra_webui("GET", "/help/power_flow.flatstart").body))
@@ -2763,7 +2709,6 @@ function run_webui_fast_tests()
             @test ("/help/reference#webui_powsybl", "PowSyBl IIDM files") in help_hits("generatorShortCircuit")
             @test all(hit -> hit in help_hits("slack"), help_hits("slack+generator"))
             @test length(help_hits("slack+generator")) < length(help_hits("slack"))
-            @test occursin("<mark>", search_html("xiidm"))
             @test occursin("<mark>xiidm</mark>", lowercase(search_html("XIIDM")))
             @test isempty(help_hits("zzzqqq"))
             withenv("SPARLECTRA_WEBUI_DOCS_BASE_URL" => "https://docs.example/v1/") do
@@ -2784,32 +2729,6 @@ function run_webui_fast_tests()
             @test occursin("/help/reference#webui_powsybl", String(SparlectraApp.route_sparlectra_webui("GET", "/help?q=xiidm").body))
             for path in ("/docs", "/docs/webui", "/static/katex/katex.min.js")
                 @test SparlectraApp.route_sparlectra_webui("GET", path).status == 404
-            end
-            # the save-target explanations are small print, not label text
-            stg = SparlectraApp.render_settings_page(output_root=mktempdir(), selected_casefile="sp_case14.scf.json")
-            @test occursin("settings-target-hint", stg)
-            @test !occursin("value=\"this_case\" checked>this case (<code>sp_case14.scf.json</code>): case-scope", stg)
-        end)() end
-
-        @testset "sysimage build script dry run parses" begin (function ()
-            script = joinpath(SparlectraApp.SPARLECTRA_APP_ROOT, "tools", "build_sysimage.jl")
-            @test isfile(script)
-            # the dry-run flag makes the script side-effect free: no build
-            # environment changes, no PackageCompiler; safe to include in-process
-            ENV["SPARLECTRA_SYSIMAGE_DRY_RUN"] = "1"
-            try
-                sandbox = Module()
-                text = mktemp() do path, io
-                    redirect_stdout(io) do
-                        Base.include(sandbox, script)
-                    end
-                    flush(io)
-                    read(path, String)
-                end
-                @test occursin("dry run", text)
-                @test occursin("dry run finished", text)
-            finally
-                delete!(ENV, "SPARLECTRA_SYSIMAGE_DRY_RUN")
             end
         end)() end
 

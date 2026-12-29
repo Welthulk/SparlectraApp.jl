@@ -12,9 +12,9 @@ using Test
 function run_legacy_scenarios_tests()
   @testset "scenario service sources (step 5)" begin (function ()
     # the service request picks the scenario source and screening mode: an
-    # SCF case with its own scenarios block runs via file_block, an external
-    # scenario JSON via external_file, and the two screening columns plus the
-    # screening metadata arrive exactly when screening is active
+    # external scenario JSON runs via external_file, without screening the CSV
+    # keeps the classic columns. The scenarios block of the file with
+    # screening: test_webui_extended.jl; n1_generators: test_remedial_actions.jl
     cfgpath = Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH
     cfg = Sparlectra.load_sparlectra_config(cfgpath; reload = true)
     mpc = SparlectraAdapters.MatpowerIO.read_case(abspath(joinpath(pkgdir(SparlectraAdapters), "data", "mpower", "warmup_casePST.m")); legacy_compat = true)
@@ -28,15 +28,6 @@ function run_legacy_scenarios_tests()
     case_file = joinpath(dir, "step5_case.scf.json")
     write_scf_json(case, case_file)
     redirect_stdout(devnull) do
-      res = SparlectraApp._run_contingency_service(case_file, cfgpath, joinpath(dir, "run_fb"), "step5_fb", "branch"; scenario_source = "file_block", screening_mode = "flag")
-      d1 = SparlectraApp.to_dict(res)
-      @test d1["status"] == "succeeded"
-      @test d1["metadata"]["contingency_screening_mode"] == "flag"
-      @test d1["metadata"]["contingency_cases_source"] == "scenario_file_block"
-      @test haskey(d1["metadata"], "contingency_screened")
-      csv1 = run_csv(joinpath(dir, "run_fb", "contingency_n1.csv"))
-      @test csv1.header[(end-1):end] == ["screened", "screening_estimate"]
-      @test length(csv1.rows) == 2
       # a requested screening the network does not allow (the shipped Q(U)
       # case carries a voltage-dependent controller) says why in run.log
       qu = abspath(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case14_qu.scf.json"))
@@ -76,11 +67,6 @@ function run_legacy_scenarios_tests()
       csv_lock = readlines(joinpath(dir, "n1_lock", "contingency_n1.csv"))
       @test length(csv_lock) == length(csv_plain)
       @test csv_lock[2:end] != csv_plain[2:end]
-      # an n1 source works on any format and records itself
-      res3 = SparlectraApp._run_contingency_service(case_file, cfgpath, joinpath(dir, "run_n1"), "step5_n1", "branch"; scenario_source = "n1_generators", screening_mode = "off")
-      d3 = SparlectraApp.to_dict(res3)
-      @test d3["status"] == "succeeded"
-      @test d3["metadata"]["contingency_cases_source"] == "n1_generators"
       # rejections carry invalid_request
       bad = SparlectraApp.to_dict(SparlectraApp._run_contingency_service(case_file, cfgpath, joinpath(dir, "run_bad"), "step5_bad", "branch"; scenario_source = "bogus"))
       @test bad["reason"] == "invalid_request"

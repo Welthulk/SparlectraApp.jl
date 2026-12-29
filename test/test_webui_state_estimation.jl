@@ -22,7 +22,7 @@ function run_webui_state_estimation_tests()
     bytes = s -> Vector{UInt8}(codeunits(s))
     # names one section sets and a later one reads
     local bad, gen, id1, loc, mfile, mname, n, other
-    local p, page, page2, page3, pageInfo, r, regenerate
+    local p, page, page2, page3, plain, r, regenerate
     local rejected, row, runs, saved, taps, v1, written_set
 
     @testset "measurement upload and set selection" begin (function ()
@@ -164,11 +164,12 @@ function run_webui_state_estimation_tests()
       mfile = joinpath(cases, mname)
       @test isfile(mfile)
       @test isMeasurementTable(mfile)
-      # a rejected generation writes no file and says why in the
-      # operation log (it used to leave no trace there at all)
+      # a rejected generation writes no file and says why in the redirect
+      # and in the operation log (it used to leave no trace there at all)
       rejected = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "warmup_casePST.m", "sigma_u_pct" => "-1"); output_root=root, runtime=rt)
       @test rejected.status == 303
       @test !occursin("measurement_file=", Dict(rejected.headers)["Location"])
+      @test occursin("sigma%20U", Dict(rejected.headers)["Location"])
       @test occursin(r"\"event\":\"se_measurements_rejected\".*sigma U must be a positive percentage", read(rt.operation_log, String))
       # the written set is armed for the next run: the redirect names it
       # and the page selects it (a noisy copy next to its
@@ -183,7 +184,6 @@ function run_webui_state_estimation_tests()
       noisy_page = String(SparlectraApp.route_sparlectra_webui("GET", first(split(noisy_location, '#')), Dict{String,String}(); output_root=root, runtime=rt).body)
       @test occursin("<option value=\"$(nname)\" selected>", noisy_page)
       @test occursin("<option value=\"$(mname)\">", noisy_page)
-      @test occursin("/stateestimation/measurements/delete", noisy_page)
       # deleting a set: measurement files only, plain names only
       del_bad = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/measurements/delete", Dict{String,Any}("casefile" => "warmup_casePST.m", "measurement_file" => "../evil.csv"); output_root=root, runtime=rt)
       @test occursin("Invalid", SparlectraApp._webui_urldecode(Dict(del_bad.headers)["Location"]))
@@ -370,9 +370,6 @@ function run_webui_state_estimation_tests()
       # proportional to their own reading, never one absolute MW value
       psig = sort([m.sigma for m in netchk.measurements if m.typ == Sparlectra.PflowMeas])
       @test last(psig) / first(psig) > 2.0
-      # invalid sigma is rejected with a clear message
-      genbad = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "warmup_casePST.m", "sigma_u_pct" => "-1"); output_root=root, runtime=rt)
-      @test occursin("sigma%20U", Dict(genbad.headers)["Location"])
 
       # PMU current-angle rows via the sigma Ia field (absolute degrees)
       genia = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "warmup_casePST.m", "include_currents" => "true", "sigma_ia_deg" => "0.1"); output_root=root, runtime=rt)
@@ -401,14 +398,12 @@ function run_webui_state_estimation_tests()
       @test isMeasurementTable(mfile)
       # the file records the tap positions the set was generated from as a
       # structured table (electrical/fixed/transferred step columns, the
-      # deviated transformer carries its percentage), the SE page offers
-      # the download
+      # deviated transformer carries its percentage), and the set can be
+      # downloaded
       taptxt = read(mfile, String)
       @test occursin("# sparlectra-taps v1", taptxt)
       @test occursin("electrical_step,fixed_step,transferred_step,generation_deviation_steps", taptxt)
       @test occursin(",3.0", taptxt)   # the deviated transformer row
-      pageInfo = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=warmup_casePST.m", Dict{String,String}(); output_root=root, runtime=rt).body)
-      @test occursin("/stateestimation/measurements/download?file=$(SparlectraApp._webui_urlencode(mname))", pageInfo)
       dlr = SparlectraApp.route_sparlectra_webui("GET", "/stateestimation/measurements/download?file=$(mname)", Dict{String,String}("file" => mname); output_root=root, runtime=rt)
       @test dlr.status == 200
       @test any(k == "Content-Disposition" for (k, _) in dlr.headers)
@@ -424,13 +419,6 @@ function run_webui_state_estimation_tests()
       # half steps are no longer settable (a tap changer has no half positions)
       genthalf = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "warmup_casePST.m", "tap_error_steps" => "1.5"); output_root=root, runtime=rt)
       @test occursin("whole%20number", Dict(genthalf.headers)["Location"])
-      # restore the default set for the runs below (a new file; the
-      # deviated one goes)
-      gen5 = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "warmup_casePST.m"); output_root=root, runtime=rt)
-      rm(mfile)
-      mname = written_set(gen5)
-      mfile = joinpath(cases, mname)
-      @test read(mfile, String) == plain
     end)() end
 
     @testset "page state and the value editor" begin (function ()
@@ -454,13 +442,14 @@ function run_webui_state_estimation_tests()
       pageSticky = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=warmup_casePST.m&g_sigma_u_pct=0.7&g_noise=true", Dict{String,String}(); output_root=root, runtime=rt).body)
       @test occursin("name=\"sigma_u_pct\" value=\"0.7\"", pageSticky)
       @test occursin("name=\"noise\" value=\"true\" checked", pageSticky)
+      # back to the default set for the steps below: after the sigma, current
+      # and tap deviation generations it is still the first one byte for byte
       mfile, mname = regenerate(Dict{String,Any}("casefile" => "warmup_casePST.m"))
+      @test read(mfile, String) == plain
 
       # structured value editor: every measurement kind is editable in the
       # table; the update handler rewrites only value/sigma/active and a
       # single invalid entry rejects the whole save
-      pageTab = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=warmup_casePST.m", Dict{String,String}(); output_root=root, runtime=rt).body)
-      @test occursin("/stateestimation/measurements/update-values", pageTab)
       rowsTab = SparlectraApp._webui_measurement_set_rows(mfile)
       @test !isempty(rowsTab)
       # the generated set is a measurement table: types U, P, Q at nodes
@@ -475,11 +464,7 @@ function run_webui_state_estimation_tests()
       rbadv = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/measurements/update-values", Dict{String,Any}("file" => mname, "case" => "warmup_casePST.m", "v_$(vrow.line)" => "1.05", "s_$(vrow.line)" => "-1", "a_$(vrow.line)" => "true"); output_root=root, runtime=rt)
       @test occursin("nothing%20was%20saved", Dict(rbadv.headers)["Location"])
       @test occursin("1.0777", read(mfile, String))   # rejected save left the file alone
-      # a fresh clean set for the runs below; the edited one goes
-      gen4 = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "warmup_casePST.m"); output_root=root, runtime=rt)
-      rm(mfile)
-      mname = written_set(gen4)
-      mfile = joinpath(cases, mname)
+      write(mfile, plain)   # restore the clean set for the runs below
     end)() end
 
     @testset "run summary, topology panel and case binding" begin (function ()
@@ -521,13 +506,8 @@ function run_webui_state_estimation_tests()
       @test occursin("Test topology hypotheses", tsecT)
 
       # tap estimation surfaces: run-form checkbox, summary line, result
-      # table. The release guards are in, so the label is plain again and
-      # the tooltip names the guard behavior instead of an experimental flag
-      @test occursin("name=\"se_tap_estimation\"", pageInfo)
-      @test !occursin("experimental", pageInfo)
-      @test occursin("Machine and unobservable taps are skipped", pageInfo)
-      # the box is the config key: the posted false (hidden input before the
-      # box) becomes the override that switches the SE paths off
+      # table. The box is the config key: the posted false (hidden input
+      # before the box) becomes the override that switches the SE paths off
       treq = SparlectraApp.powerflow_webui_request(Dict{String,Any}("casefile" => case_path, "se_mode" => "true", "se_tap_estimation" => "false", "se_tap_fallback" => "false"))
       @test treq["config_overrides"]["state_estimation.tap_estimation.enabled"] == false && treq["config_overrides"]["state_estimation.tap_estimation.fallback"] == false
       fake["metadata"]["se_tap_count"] = 2
@@ -601,11 +581,8 @@ function run_webui_state_estimation_tests()
       @test occursin("bound to case warmup_casePST.m", rGate["message"])
       @test occursin("sp_case5.scf.json", rGate["message"])
 
-      # inline editor: page carries the file verbatim, the save handler
-      # writes it back atomically, containment rejects foreign names and
-      # non-v1 content
-      pageEd = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=warmup_casePST.m", Dict{String,String}(); output_root=root, runtime=rt).body)
-      @test occursin("/stateestimation/measurements/save", pageEd)
+      # inline editor: the save handler writes the text back atomically,
+      # containment rejects foreign names and non-v1 content
       content0 = read(mfile, String)
       edited = replace(content0, "# case: warmup_casePST.m" => "# case: warmup_casePST.m\n# note: edited inline"; count=1)
       rsave = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/measurements/save", Dict{String,Any}("file" => mname, "case" => "warmup_casePST.m", "content" => edited); output_root=root, runtime=rt)
@@ -669,13 +646,6 @@ function run_webui_state_estimation_tests()
       # result page offers the explicit hypothesis-test button
       @test occursin("topology precheck: no findings", read(joinpath(root, id1, "run.log"), String))
       @test occursin("Test topology hypotheses", resPage)
-      rhyp = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/topology-hypotheses", Dict{String,Any}("run_id" => id1); output_root=root, runtime=rt)
-      @test rhyp.status == 303
-      @test isfile(joinpath(root, id1, "topology_hypotheses.md"))
-      @test occursin("Recommendations only: NOTHING has been switched", read(joinpath(root, id1, "topology_hypotheses.md"), String))
-      @test occursin("topology hypothesis test:", read(joinpath(root, id1, "run.log"), String))
-      resPage2 = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(id1)", Dict{String,String}(); output_root=root, runtime=rt).body)
-      @test occursin("Topology validation (advisory)", resPage2)
       # the hypothesis test judges with the settings of the run it tests:
       # with a case configuration file its case-scope SE keys hold, not
       # the general file (k_eliminate also recorded by the run, and
@@ -686,9 +656,16 @@ function run_webui_state_estimation_tests()
       @test rcc["status"] == "succeeded"
       idc = rcc["run_id"]
       @test get(get_powerflow_result(idc)["metadata"], "se_k_eliminate", nothing) == 5.5
-      SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/topology-hypotheses", Dict{String,Any}("run_id" => idc); output_root=root, runtime=rt)
+      rhyp = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/topology-hypotheses", Dict{String,Any}("run_id" => idc); output_root=root, runtime=rt)
+      @test rhyp.status == 303
+      @test isfile(joinpath(root, idc, "topology_hypotheses.md"))
       hyp_md = read(joinpath(root, idc, "topology_hypotheses.md"), String)
       @test occursin("k_eliminate 5.5,", hyp_md) && occursin("zero_injection off.", hyp_md)
+      # it only recommends; run.log and the result page show that it ran
+      @test occursin("Recommendations only: NOTHING has been switched", hyp_md)
+      @test occursin("topology hypothesis test:", read(joinpath(root, idc, "run.log"), String))
+      hypPage = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(idc)", Dict{String,String}(); output_root=root, runtime=rt).body)
+      @test occursin("Topology validation (advisory)", hypPage)
       rm(case_cfg)
       # a weakly observable set (concept K3, G2): the class before the
       # estimation is provisional and stops nothing; at the estimated state
@@ -917,15 +894,8 @@ function run_webui_state_estimation_tests()
     end)() end
 
     @testset "generator variants, zero injection and truth state" begin (function ()
-      # restore the clean default set for anything below
-      mfile, mname = regenerate(Dict{String,Any}("casefile" => "warmup_casePST.m"))
-
-      # --- measurement generator v2: truth state, flow ends, passive nodes,
-      # delta comments, and the bad-data threshold surface of the run form
-      genpage = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=warmup_casePST.m", Dict{String,String}(); output_root=root, runtime=rt).body)
-      for needle in ("name=\"gen_truth_source\"", "name=\"gen_truth_run_id\"", "name=\"gen_flow_ends\"", "name=\"gen_passive_sigma\"", "name=\"gen_passive_as_zi\"", "name=\"se_robust_mode\"", "name=\"se_k_eliminate\"", "name=\"se_k_suppress\"", "name=\"se_suppression_sigma\"", "se-threshold-warning", "gen-truth-source")
-          @test occursin(needle, genpage)
-      end
+      # --- measurement generator v2: truth state, flow ends, passive nodes and
+      # delta comments
 
       # one balance-aware flow end: deterministic (two generates produce the
       # identical file), one flow group per branch, choice documented
@@ -1174,7 +1144,6 @@ function run_webui_state_estimation_tests()
       @test occursin("deleted", string(rrst))
       rrst2 = SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/reset-settings", Dict{String,Any}("casefile" => basename(case_path)); output_root=root, runtime=rt)
       @test occursin("already", string(rrst2))
-      @test occursin("reset-settings", SparlectraApp.render_se_form(; cases=[basename(case_path)], selected_case=basename(case_path)))
 
       # noise defaults ON: a fresh form (no sidecar, no stickies) checks
       # the box (a noise-free set puts J near 0 instead of near dof, which

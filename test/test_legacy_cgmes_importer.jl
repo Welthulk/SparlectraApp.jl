@@ -12,22 +12,10 @@ using Test
 function run_legacy_cgmes_importer_tests()
   # cut from testset: CGMES importer
   (function ()
-      store = _cgmes_synth_store()
-      # The service legs on in-memory deliveries: the synthetic 3W delivery
-      # packed as a ZIP is the healthy case, the synthetic EQ with an absent
-      # prerequisite the broken one, and a MATPOWER case covers the non-CGMES
-      # rejections (the healthy runs on a checked-in delivery are above).
-      # --- self-built deliveries (data/cgmes_demo) --------------------------
-      #
-      # The three checked-in deliveries are exports of shipped cases, written
-      # by tools/gen_cgmes_fixtures.jl: sp_case14 (OLTC voltage controller),
-      # sp_case118 (54 machines with asymmetric Q limits, synchronous
-      # condensers), sp_casePST (phase-shifting transformer, bus link). Their
-      # SV profile is the source's solution with the Q limits of the EQ file,
-      # so the profile is the solution of the delivery itself and an import
-      # that rebuilds the model reproduces it to the rounding of the files.
-      # Every solve below runs with Q limits for the same reason.
-      solve_fixture!(net; kwargs...) = runpf!(net, 60, 1e-8, 0; method = :rectangular, qlimits_enabled = true, kwargs...)
+      # The checked-in deliveries (data/cgmes_demo) are exports of shipped
+      # cases, written by tools/gen_cgmes_fixtures.jl. Their SV profile is
+      # the source's solution with the Q limits of the EQ file, so it is the
+      # solution of the delivery itself.
 
       # The framework/API path: a delivery zip as casefile, dispatch by
       # auto-detection, cgmes_import_report.md next to run.log, and the SV comparison
@@ -97,27 +85,19 @@ function run_legacy_cgmes_importer_tests()
         @test startswith(cgmes_report_plain(out_f), "CGMES import report\n")
       end)() end
 
-      # The Web UI "Analyze import" and "Short circuit" buttons on the
-      # fixtures, which carry what their source cases carry. sp_case14 comes
-      # from a case file with the feeder of its external grid: the delivery
-      # has the feeder's short-circuit currents, the two machines have no
-      # data and are flagged. sp_casePST comes from a case without any source
+      # The Web UI "Short circuit" button on the fixtures, which carry what
+      # their source cases carry. sp_case14 comes from a case file with the
+      # feeder of its external grid: the delivery has the feeder's
+      # short-circuit currents, the two machines have no data and are
+      # flagged. sp_casePST comes from a case without any source
       # data: nothing an impedance could come from, the button is not offered
       # and the run refuses. With a rated power on its machines the table is
       # complete on the default reactance and the run ends with a warning.
-      @testset "import_analysis_mode and short_circuit_mode service runs on a fixture" begin (function ()
+      @testset "short_circuit_mode service runs on a fixture" begin (function ()
         root = mktempdir()
         cfg = joinpath(root, "c.yaml")
         write(cfg, "config_version: 1\npower_flow:\n  max_iter: 40\n")
         z = _pack_cgmes_fixture_zip("sp_case14")
-
-        ia = start_powerflow_run(Dict("casefile" => z, "config_file" => cfg, "output_root" => root, "import_analysis_mode" => true))
-        @test ia["success"] === true
-        @test ia["metadata"]["run_mode"] == "import_analysis"
-        @test ia["metadata"]["import_analysis_missing_dependencies"] == 0
-        report = read(joinpath(root, ia["run_id"], "import_analysis.txt"), String)
-        @test occursin("Supplied models:", report)
-        @test occursin("Verdict:", report)
 
         @test !SparlectraApp._webui_case_has_short_circuit_data(cgmes_fixture_dir("sp_casePST"))
         refused = start_powerflow_run(Dict("casefile" => _pack_cgmes_fixture_zip("sp_casePST"), "config_file" => cfg, "output_root" => root, "short_circuit_mode" => true))

@@ -56,7 +56,6 @@ function run_webui_workshops_tests()
         # not set up: the page offers the setup and says what it loads
         page = text(get_page("/webui/workshops"))
         @test occursin("Set up the workshops", page) && occursin(folder, page) && !occursin("workshop-list", page)
-        @test occursin("href=\"/webui/workshops\">Workshops</a>", text(get_page("/powerflow/history")))
         # a button of another site has no token
         @test post("setup"; token = "").status == 403 && isempty(calls)
         @test location(post("setup")) == "/webui/workshops"

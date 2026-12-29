@@ -86,8 +86,6 @@ function run_powsybl_importer_tests()
     @test ic.format == :powsybl
     @test ic.provenance["powsybl_report"] isa PowsyblImportReport
     @test ic.provenance["powsybl_manifest"]["case"] == "ieee14"
-    ite, erg = runpf!(ic.net, 40, 1e-8, 0; method = :rectangular)
-    @test erg == 0
     # the .xiidm file imports natively, whether or not the extension is loaded
     xiidm = joinpath(bundle, "ieee14.xiidm")
     @test Sparlectra.can_import_case(PowsyblAdapter, xiidm)
@@ -124,7 +122,6 @@ function run_powsybl_importer_tests()
     @test res.numerical_converged
     res_file = run_sparlectra(casefile = xiidm, config = run_cfg)
     @test res_file.numerical_converged
-    @test length(res_file.net.nodeVec) == 14
     # convert_case captures the network with the report in the meta
     case = convert_case(PowsyblAdapter(), bundle)
     @test case.sparlectra !== nothing

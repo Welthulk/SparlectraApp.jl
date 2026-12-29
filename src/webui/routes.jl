@@ -371,6 +371,10 @@ function _route_sparlectra_webui(method::AbstractString, target::AbstractString,
     # element and quantity choice of the result page)
     encoded_run_id = path[(lastindex("/powerflow/result/") + 1):(lastindex(path) - lastindex("/qsts-chart"))]
     return handle_qsts_chart(_webui_urldecode(encoded_run_id), get(query, "element", ""), get(query, "quantity", ""))
+  elseif verb == "GET" && startswith(path, "/powerflow/result/") && endswith(path, "/state")
+    # the state of a run as JSON, asked by the line diagram while it recomputes
+    encoded_run_id = path[(lastindex("/powerflow/result/") + 1):(lastindex(path) - lastindex("/state"))]
+    return handle_powerflow_run_state(_webui_urldecode(encoded_run_id))
   elseif verb == "GET" && startswith(path, "/powerflow/result/")
     run_id = _webui_urldecode(path[(lastindex("/powerflow/result/") + 1):end])
     get(query, "autorefresh", "") == "1" || _webui_log_route!(log_root, "powerflow_status_opened", verb, path; status = "opened", run_id)

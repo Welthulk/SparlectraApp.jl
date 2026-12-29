@@ -2,22 +2,17 @@
 # Copyright 2023-2026 Udo Schmitz
 
 # file: test/test_scf.jl
-# purpose: Sparlectra Case Format writer (issue #342, stage 1): deterministic
-#          ids and byte-identical repeat exports, SI unit conversion against
-#          hand-computed references, PGM subset shape, the namespaced
-#          sparlectra block (roles, tap cascade, extra names, measurements),
-#          the FACTS base-impedance guard, and the Web UI export route
+# purpose: case files (SCF) in the services and the Web UI: the studies a file
+#          carries (N-1, state estimation, short circuit) run from the file,
+#          the result CSV format of every service, detection and case
+#          configuration of a run, and the Web UI export route. The writer
+#          and the reader are in test/test_scf.jl of Sparlectra.
 
 # the shared capture helper needs both stdlibs when this file runs standalone
 using Logging
 # the Web UI export test packs a shipped CGMES delivery into a zip, the form
 # the case directory holds it in
 import ZipArchives
-
-# the fixture comparison lives with the demo-case tests, so both use one rule
-isdefined(@__MODULE__, :scf_roundtrip_field_diffs) || include("test_scf_support.jl")
-# the synthetic CGMES deliveries with tap changers (estimation round trip)
-isdefined(@__MODULE__, :_cgmes_synth_tapside_dir) || include(joinpath(pkgdir(SparlectraAdapters), "test", "cgmes_synth3w_fixture.jl"))
 
 # warmup_casePST.m is TRACKED and lives in the checkout; anything else has to
 # come from SPARLECTRA_LARGE_CASES_DIR, so a caller passing another name gates
@@ -89,20 +84,12 @@ function run_scf_tests()
     cc_text = read(Sparlectra.case_config_path(with_cfg), String)
     @test occursin("scope: case", cc_text)
     @test occursin("mode: auto", cc_text)
-    res_sub_sc = redirect_stdout(devnull) do
-      SparlectraApp._run_short_circuit_service(with_cfg, sub_cfg, joinpath(d, "run_subsc"), "scf_subsc")
-    end
-    # no sources in a MATPOWER-derived case: the reason must be the DATA,
-    # never a type error
-    @test SparlectraApp.to_dict(res_sub_sc)["reason"] == "short_circuit_data_missing"
 
     # State estimation runs on a case file, and the measurements come WITH
     # the model: no separate CSV has to exist for it (that combination was
     # rejected outright before, with "needs a MATPOWER or CGMES case").
     se_net = _scf_test_net()
     Sparlectra.readMeasurementTable!(se_net; file = abspath(joinpath(pkgdir(SparlectraAdapters), "data", "mpower", "warmup_casePST.measurements.csv")), zero_injection = false)
-    se_case = exportSCF(se_net; file = joinpath(d, "se_case.scf.json"), intended_calculations = String["power_flow", "state_estimation"])
-    @test !isempty(importSCF(se_case).measurements)
     # the service's SE run advises on the topology of these small sets by
     # design; the advisory is captured, anything else that warns fails.
     # Tap estimation is on by default (state_estimation.tap_estimation.enabled)
@@ -110,33 +97,13 @@ function run_scf_tests()
     # rise exceeds the 95 % quantile (five runs of this testset, J 877 to
     # 1066 before the fixation)
     se_quiet(f) = run_with_expected_warnings(() -> redirect_stdout(f, devnull), (r"topology precheck reported", r"runse!: tap fixation J"))
-    res_se = se_quiet() do
-      SparlectraApp._run_state_estimation_service(se_case, cfg, joinpath(d, "run_se"), "scf_se", joinpath(d, "no_such_set.csv"))
-    end
-    d_se = SparlectraApp.to_dict(res_se)
-    @test d_se["status"] == "succeeded"
-    @test d_se["metadata"]["se_measurement_rows"] == length(importSCF(se_case).measurements)
-    # the run writes its own measurement artifact, so it stays reproducible
-    @test isfile(joinpath(d, "run_se", "measurements.csv"))
-    @test occursin("from the case file", read(joinpath(d, "run_se", "run.log"), String))
-    # phase timing, same file the power-flow path writes: without it a slow
-    # estimation can only be guessed at (the topology precheck once cost
-    # 45 s of a 55 s run on a 25000-bus net and nothing in the run
-    # directory showed it). The precheck needs its own line.
-    se_perf = joinpath(d, "run_se", "performance.log")
-    @test isfile(se_perf)
-    se_perf_text = read(se_perf, String)
-    @test occursin("topology_precheck:", se_perf_text)
-    @test occursin("state_estimation:", se_perf_text)
-    @test occursin("total_service:", se_perf_text)
-    @test length(d_se["metadata"]["service_phase_timings"]) >= 6
     # The set's provenance travels WITH the case: whether the values carry
     # noise, the per-row truth values, and the tap deviations the generator
     # applied. Losing those made an SCF run silently drop the tap warning
     # and the measured-vs-truth delta file that a CSV run produces.
     prov_set = joinpath(d, "prov.measurements.csv")
     writeMeasurementTable(prov_set, Sparlectra._measurement_table_from_measurements(se_net, se_net.measurements, nameMeasurementKeys(se_net)).rows; comments = String[
-      "case: se_case.scf.json", "generator: v2", "seed: 7",
+      "case: prov_case.scf.json", "generator: v2", "seed: 7",
       "noise: gaussian (sigma U 0.5%, P 1%, Q 1% of reading)",
       "sparlectra-taps v1",
       "branch,mrid,name,from_bus,to_bus,neutral_ratio,step,electrical_step,fixed_step,transferred_step,generation_deviation_steps",
@@ -157,17 +124,36 @@ function run_scf_tests()
     @test back["tap_deviations"][1]["steps"] == 2.0
     @test length(back["truth_values"]) == 1
     @test Sparlectra._scf_source_reference(prov_case) == "warmup_casePST.m"
+    carried_rows = length(importSCF(prov_case).measurements)
+    @test carried_rows > 0
     res_prov = se_quiet() do
       SparlectraApp._run_state_estimation_service(prov_case, cfg, joinpath(d, "run_prov"), "scf_prov", joinpath(d, "no_such_set.csv"))
     end
-    @test SparlectraApp.to_dict(res_prov)["status"] == "succeeded"
+    d_prov = SparlectraApp.to_dict(res_prov)
+    @test d_prov["status"] == "succeeded"
+    @test d_prov["metadata"]["se_measurement_rows"] == carried_rows
+    # the run writes its own measurement artifact, so it stays reproducible
+    @test isfile(joinpath(d, "run_prov", "measurements.csv"))
+    prov_log = read(joinpath(d, "run_prov", "run.log"), String)
+    @test occursin("from the case file", prov_log)
+    # phase timing, same file the power-flow path writes: without it a slow
+    # estimation can only be guessed at (the topology precheck once cost
+    # 45 s of a 55 s run on a 25000-bus net and nothing in the run
+    # directory showed it). The precheck needs its own line.
+    se_perf = joinpath(d, "run_prov", "performance.log")
+    @test isfile(se_perf)
+    se_perf_text = read(se_perf, String)
+    @test occursin("topology_precheck:", se_perf_text)
+    @test occursin("state_estimation:", se_perf_text)
+    @test occursin("total_service:", se_perf_text)
+    @test length(d_prov["metadata"]["service_phase_timings"]) >= 6
     # the deviation reaches the run, and the truth value reaches the deltas
-    @test occursin("documents a tap deviation", read(joinpath(d, "run_prov", "run.log"), String))
+    @test occursin("documents a tap deviation", prov_log)
     @test isfile(joinpath(d, "run_prov", "se_deltas.csv"))
     @test count(row -> first(row) == "meas", run_csv(joinpath(d, "run_prov", "se_deltas.csv")).rows) == 1
     # the headline leads with J/dof: a bare J grows with the row count and
     # reads as an alarm where J/dof says the set is healthy
-    @test occursin("J/dof = ", SparlectraApp.to_dict(res_prov)["message"])
+    @test occursin("J/dof = ", d_prov["message"])
 
     # A set that measures the same quantity twice is the signature of a
     # corrupted file: it inflates J without any single residual looking
@@ -205,10 +191,11 @@ function run_scf_tests()
     @test occursin("carries no measurements", d_none["message"])
 
     # short circuit: a case file WITHOUT sources says so instead of
-    # reporting a zero-current network
+    # reporting a zero-current network. The config path is a SubString again:
+    # the reason must be the DATA, never a type error
     f0 = exportSCF(net; file = joinpath(d, "nosrc.scf.json"), short_circuit = Dict{String,Any}("case" => "max"))
     res0 = redirect_stdout(devnull) do
-      SparlectraApp._run_short_circuit_service(f0, cfg, joinpath(d, "run_sc0"), "scf_sc0")
+      SparlectraApp._run_short_circuit_service(f0, sub_cfg, joinpath(d, "run_sc0"), "scf_sc0")
     end
     @test SparlectraApp.to_dict(res0)["reason"] == "short_circuit_data_missing"
 
@@ -574,6 +561,7 @@ function run_scf_tests()
     exportSCF(carrying; file = joinpath(cases, "carrying.scf.json"), intended_calculations = String["power_flow", "state_estimation"])
     carry_page = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=carrying.scf.json"; output_root = root, runtime = rt).body))
     @test !occursin("case118.measurements.csv\" selected", carry_page)
+    @test occursin("(from the case file: $(length(carrying.measurements)) rows)", carry_page)
     # generating a set for a case file works and binds it to THAT case, so
     # the page preselects it afterwards
     # every generation writes a NEW, time-stamped file; its name travels in
@@ -587,11 +575,9 @@ function run_scf_tests()
     @test any(line -> line == "# case: warmup_casePST.pgm.json", eachline(generated))
     after_page = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=warmup_casePST.pgm.json"; output_root = root, runtime = rt).body))
     @test occursin("$(gen_name)\" selected", after_page)
-    # ... and the run with it goes through
-    se_run = SparlectraApp.start_powerflow_run(Dict("casefile" => "warmup_casePST.pgm.json", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(root, "runs_se_gen"), "se_mode" => true, "measurement_file" => gen_name); case_directory = cases)
-    @test se_run["status"] == "succeeded"
-    # the ONE CSV setting (0.15.1, a Web UI run: the bad-data extract kept
-    # the comma): a state-estimation request WITHOUT any CSV field under a
+    # ... and the run with it goes through. The run also checks the ONE CSV
+    # setting (0.15.1, a Web UI run: the bad-data extract kept the comma): a
+    # state-estimation request WITHOUT any CSV field under a
     # configuration file that says excel_de writes every CSV of the run
     # with the semicolon; nothing in the request may fall back to a
     # request default
@@ -618,22 +604,17 @@ function run_scf_tests()
     # A GENERATED set wins over the one a case file carries: generating is a
     # deliberate act, and the newer data. Preferring the carried set made a
     # freshly generated one invisible (the run reported the old row count).
-    carry_gen = _scf_test_net()
-    Sparlectra.readMeasurementTable!(carry_gen; file = abspath(joinpath(pkgdir(SparlectraAdapters), "data", "mpower", "warmup_casePST.measurements.csv")), zero_injection = false)
-    exportSCF(carry_gen; file = joinpath(cases, "wins.scf.json"), intended_calculations = String["power_flow", "state_estimation"])
-    before_gen = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=wins.scf.json"; output_root = root, runtime = rt).body))
-    @test occursin("(from the case file: $(length(carry_gen.measurements)) rows)", before_gen)
-    wins_name = written_set(SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "wins.scf.json", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH); output_root = root, runtime = rt))
-    @test startswith(wins_name, "wins.scf.measurements.")
-    after_gen = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=wins.scf.json"; output_root = root, runtime = rt).body))
+    wins_name = written_set(SparlectraApp.route_sparlectra_webui("POST", "/stateestimation/generate-measurements", Dict{String,Any}("casefile" => "carrying.scf.json", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH); output_root = root, runtime = rt))
+    @test startswith(wins_name, "carrying.scf.measurements.")
+    after_gen = String(copy(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=carrying.scf.json"; output_root = root, runtime = rt).body))
     @test occursin("$(wins_name)\" selected", after_gen)
     # ... and the generated set REPLACES the carried rows instead of being
     # appended to them (59 carried + 75 generated = 134 rows in a file that
     # should have had 75)
-    probe = importSCF(joinpath(cases, "wins.scf.json"))
+    probe = importSCF(joinpath(cases, "carrying.scf.json"))
     empty!(probe.measurements)
     Sparlectra.readMeasurementTable!(probe; file = joinpath(cases, wins_name), zero_injection = false)
-    @test length(probe.measurements) < length(carry_gen.measurements) + 10
+    @test length(probe.measurements) < length(carrying.measurements) + 10
     # the set records WHETHER it carries noise, and the case file keeps that
     # statement: a noise-free set has J = 0 by construction
     @test any(l -> startswith(l, "# noise:"), eachline(joinpath(cases, wins_name)))

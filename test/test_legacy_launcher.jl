@@ -10,6 +10,14 @@ using SparlectraApp
 using Test
 
 function run_legacy_launcher_tests()
+        # both testsets call functions of the launcher that keep no state, so
+        # one include serves them
+        launcher = Module(:LauncherCheck)
+        Base.include(launcher, joinpath(SparlectraApp.SPARLECTRA_APP_ROOT, "tools", "sysimage_launcher.jl"))
+        # Base.invokelatest also for the binding: Julia 1.12+ warns (and a later
+        # version errors) on reading a global defined in this same top-level
+        # expression by the include above
+        SL = Base.invokelatest(getfield, launcher, :SysimageLauncher)
 
         @testset "the environment is checked before the sysimage question" begin (function ()
             # Regression (Windows 11). A checkout carried a Manifest.toml
@@ -23,12 +31,6 @@ function run_legacy_launcher_tests()
             #
             # unresolved_dependencies answers that from two TOML reads, with no
             # package load, which is what lets it run before the question.
-            launcher = Module(:LauncherEnvCheck)
-            Base.include(launcher, joinpath(SparlectraApp.SPARLECTRA_APP_ROOT, "tools", "sysimage_launcher.jl"))
-            # Base.invokelatest also for the binding: Julia 1.12+ warns (and a later
-            # version errors) on reading a global defined in this same top-level
-            # expression by the include above
-            SL = Base.invokelatest(getfield, launcher, :SysimageLauncher)
             unresolved(dir) = Base.invokelatest(Base.invokelatest(getfield, SL, :unresolved_dependencies), dir)
 
             # the environment this suite runs in is resolvable, so the check
@@ -118,9 +120,6 @@ function run_legacy_launcher_tests()
             update_at = findfirst("pkgm.update", script)
             @test update_at !== nothing
             @test first(update_at) < first(resolve_at)
-            launcher = Module(:LauncherRepairCheck)
-            Base.include(launcher, joinpath(SparlectraApp.SPARLECTRA_APP_ROOT, "tools", "sysimage_launcher.jl"))
-            SL = Base.invokelatest(getfield, launcher, :SysimageLauncher)
             outdated(list) = Base.invokelatest(Base.invokelatest(getfield, SL, :outdated_dependencies), list)
             @test outdated(["AnalyticLoadFlow 0.9.14 < 0.9.15", "JSON", "<no Manifest.toml>"]) == ["AnalyticLoadFlow"]
             @test isempty(outdated(String[]))

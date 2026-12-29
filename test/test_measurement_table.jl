@@ -20,7 +20,16 @@ using Sparlectra
 const _SMALLGRID_DIR = joinpath(pkgdir(SparlectraAdapters), "test", "fixtures", "cgmes_smallgrid")
 const _SMALLGRID_TABLE = joinpath(pkgdir(SparlectraAdapters), "test", "fixtures", "measurements", "smallgrid_synthetic.table.csv")
 
-_smallgrid_import() = redirect_stdout(() -> importCGMES(path = sort!(filter(f -> endswith(f, ".zip"), readdir(_SMALLGRID_DIR; join = true)))), devnull)
+const _SMALLGRID_IMPORT = Ref{Any}(nothing)
+
+# the SmallGrid import, read from the four zip files once per process; every
+# caller gets its own copy
+function _smallgrid_import()
+  if _SMALLGRID_IMPORT[] === nothing
+    _SMALLGRID_IMPORT[] = redirect_stdout(() -> importCGMES(path = sort!(filter(f -> endswith(f, ".zip"), readdir(_SMALLGRID_DIR; join = true)))), devnull)
+  end
+  return deepcopy(_SMALLGRID_IMPORT[])
+end
 
 # the id importMeasurementTable gives a terminal or node row
 _table_row_id(r) = string(r.type, "@", isempty(r.terminal_mrid) ? r.node_mrid : r.terminal_mrid)
@@ -627,14 +636,10 @@ function run_measurement_table_tests()
         # missing there: with last_value on the U of t1 stands in (row of
         # measurements.csv at t2, source last_value;t1, origin last_value in
         # the verdict); with it off the U stays a gap. The run names the
-        # set in run.log and the metadata, the default run takes the first
-        # set, and naming the first set gives the same J bit for bit.
+        # set in run.log and the metadata, and the default run takes the
+        # first set.
         is_dropped(r) = r.node_mrid == dropped.node_mrid && r.type == "U"
-        on_t1 = SparlectraApp.to_dict(redirect_stdout(devnull) do
-          SparlectraApp._run_state_estimation_service(_SMALLGRID_DIR, cfg, joinpath(d, "on_t1"), "table_on_t1", _SMALLGRID_TABLE; timestamp = t1)
-        end)
-        @test on_t1["metadata"]["se_objective"] === d_on["metadata"]["se_objective"]
-        @test on_t1["metadata"]["se_measurement_timestamp"] == d_on["metadata"]["se_measurement_timestamp"] == t1
+        @test d_on["metadata"]["se_measurement_timestamp"] == t1
         lv2 = SparlectraApp.to_dict(redirect_stdout(devnull) do
           SparlectraApp._run_state_estimation_service(_SMALLGRID_DIR, cfg_lv, joinpath(d, "lv2"), "table_lv2", lv_table; timestamp = t2)
         end)

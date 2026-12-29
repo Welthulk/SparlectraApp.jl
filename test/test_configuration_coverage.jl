@@ -623,14 +623,41 @@ function test_configuration_form_defaults()
     # a form default that mirrors a configuration key takes its value from
     # there: a change on one side without the other fails here instead of
     # giving a run different numbers than the form promised
+    # Twice in two days an SE setting existed, was displayed, and did not
+    # act (rankTolFactor was taken and not forwarded, and literal defaults
+    # in the service signature outranked the configuration), so the SE
+    # option list is walked mechanically instead of naming single keys.
+    # Form default == configuration default, for every option that mirrors
+    # a configuration field: by its config_key path where it has one
+    # (nested keys such as tap_estimation.impedance_correction), else by
+    # name (se_<field>). A field whose name meets a configuration BLOCK
+    # (se_tap_estimation and the tap_estimation section) mirrors nothing.
     se = Sparlectra.state_estimation_config()
-    @test SparlectraApp._webui_option_default("se_max_eliminations") == se.max_eliminations
-    @test SparlectraApp._webui_option_default("se_k_suppress") == se.k_suppress
-    @test SparlectraApp._webui_option_default("se_k_eliminate") == se.k_eliminate
-    @test SparlectraApp._webui_option_default("se_zero_injection_sigma_mva") == se.zero_injection_sigma_mva
-    @test SparlectraApp._webui_option_default("se_rotate_behind_pst") == se.start_mode.rotate_behind_pst
-    @test SparlectraApp._webui_option_default("se_max_iter") == se.max_iter
-    @test SparlectraApp._webui_option_default("se_jac_eps") == se.jac_eps
+    mirrored = String[]
+    for spec in SparlectraApp.WEBUI_OPTION_SPECS
+      startswith(spec.field, "se_") || continue
+      path = spec.config_key !== nothing && startswith(spec.config_key, "state_estimation.") ?
+             Symbol.(split(spec.config_key, ".")[2:end]) : [Symbol(spec.field[4:end])]
+      want = se
+      for p in path
+        want = hasproperty(want, p) ? getproperty(want, p) : nothing
+        want === nothing && break
+      end
+      want === nothing && continue
+      want isa Union{Symbol,Number,AbstractString} || continue
+      push!(mirrored, spec.field)
+      got = spec.default
+      if want isa Symbol
+        @test Symbol(String(got)) === want
+      elseif want isa AbstractFloat
+        @test Float64(got) ≈ Float64(want)
+      else
+        @test got == want
+      end
+    end
+    # the walk skips an option without a configuration field, so the ones
+    # that matter are named: a renamed field fails here
+    @test issubset(["se_max_eliminations", "se_k_suppress", "se_k_eliminate", "se_zero_injection_sigma_mva", "se_rotate_behind_pst", "se_max_iter", "se_jac_eps"], mirrored)
     # the system frequency select starts at the configuration default
     @test SparlectraApp._webui_option_default("model_nominal_frequency_hz") == Sparlectra.ModelConfig().nominal_frequency_hz == 50.0
   end)() end

@@ -25,15 +25,12 @@ function run_remedial_actions_tests()
     write_scf_json(case, path)
     config = Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH
     request = Dict{String,Any}("casefile" => path, "config_file" => config, "output_root" => root, "contingency_mode" => true, "contingency_kind" => "branch", "scenario_source" => "file_block", "screening_mode" => "off")
+    # the callback goes into this run only, the later ones merge into request
     phases = String[]
-    d = redirect_stdout(devnull) do
-      SparlectraApp.to_dict(SparlectraApp._run_contingency_service(path, config, joinpath(root, "phases"), "phases", "branch"; scenario_source = "file_block", screening_mode = "off", phase_callback = p -> push!(phases, String(p))))
-    end
-    @test d["status"] == "succeeded"
-    @test filter(p -> p in ("running_scenarios", "trying_remedial_actions", "writing_artifacts"), phases) == ["running_scenarios", "trying_remedial_actions", "writing_artifacts"]
-
-    run = redirect_stdout(() -> SparlectraApp.start_powerflow_run(request), devnull)
+    watched = merge(request, Dict{String,Any}("phase_callback" => p -> push!(phases, String(p))))
+    run = redirect_stdout(() -> SparlectraApp.start_powerflow_run(watched), devnull)
     @test run["status"] == "succeeded"
+    @test filter(p -> p in ("running_scenarios", "trying_remedial_actions", "writing_artifacts"), phases) == ["running_scenarios", "trying_remedial_actions", "writing_artifacts"]
     @test run["metadata"]["remedial_violated"] >= 2 && run["metadata"]["remedial_remedied"] >= 1
     @test occursin("remedial action found for", run["message"])
     csv = run_csv(joinpath(root, run["run_id"], "remedial_actions.csv"))
@@ -48,6 +45,10 @@ function run_remedial_actions_tests()
     page = get_page("/powerflow/result/$(run["run_id"])")
     @test occursin("<h2>Remedial actions</h2>", page) && occursin("tap at Waldhof (not enough)", page)
     @test occursin("/remedial_actions.csv\">", page)
+    # a run of the file block is titled as scenarios, and without screening
+    # its result table has no screened column
+    @test occursin("Scenarios result", page) && occursin("<th>severity</th>", page)
+    @test !occursin("<th>screened</th>", page)
     # an outage without a violation is left out of this table
     table = match(r"remedial-table.*?</section>"s, page).match
     @test occursin("Westtal_Nordsee", table) && !occursin("Oberfeld_Bornried", table)
@@ -82,6 +83,8 @@ function run_remedial_actions_tests()
 
     # a generated N-1 list has no actions, so it has no such table and file
     plain = redirect_stdout(() -> SparlectraApp.start_powerflow_run(merge(request, Dict{String,Any}("scenario_source" => "n1_generators"))), devnull)
+    @test plain["status"] == "succeeded"
+    @test plain["metadata"]["contingency_cases_source"] == "n1_generators"
     @test !isfile(joinpath(root, plain["run_id"], "remedial_actions.csv")) && !haskey(plain["metadata"], "remedial_violated")
     @test !occursin("<h2>Remedial actions</h2>", get_page("/powerflow/result/$(plain["run_id"])"))
 
