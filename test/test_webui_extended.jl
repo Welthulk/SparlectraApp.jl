@@ -3300,6 +3300,9 @@ function _webui_short_circuit_status_tests()
         @test get_body(run_route)[1] == 200
         @test drawn[].nodeVec[b1]._vm_pu == 1.02
         @test drawn[].branchVec[k].fBranchFlow.pFlow == 4.35176 && drawn[].branchVec[k].tBranchFlow.qFlow == -3.4778
+        # the page of the case comes from the same kept net and shows no run
+        @test get_body(case_route)[1] == 200
+        @test drawn[].nodeVec[b1]._vm_pu != 1.02 && drawn[].branchVec[k].fBranchFlow === nothing
         register_layout_renderer!(stub)
         # an isolated bus: the box is marked in its title and its first
         # result row, its values stay shown
