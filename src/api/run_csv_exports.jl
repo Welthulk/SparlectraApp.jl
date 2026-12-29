@@ -221,6 +221,21 @@ function _write_detailed_result_csv(output_path::AbstractString, result::Sparlec
   return artifacts
 end
 
+const LINK_FLOWS_ARTIFACT = "link_flows.csv"
+
+# one row per bus link with a computed flow (calcLinkFlowsKCL!), an open link
+# with zero; nothing when the net has no link or the run computed no link
+# flows (DC). The line diagram reads the file for the value box of a coupler.
+function _write_link_flows_artifact(output_path::AbstractString, net::Net; format = "technical")::Union{Nothing,String}
+  names = bus_name_by_idx(net)
+  bus(b) = get(names, b, string(b))
+  rows = [(link = l.cName, link_index = l.linkIdx, from_bus = l.fromBus, to_bus = l.toBus, from_bus_name = bus(l.fromBus), to_bus_name = bus(l.toBus), status = l.status, p_MW = l.pFlow_MW, q_MVar = something(l.qFlow_MVar, 0.0), i_kA = something(l.iFrom_kA, 0.0))
+          for l in net.linkVec if l.pFlow_MW !== nothing]
+  isempty(rows) && return nothing
+  _write_namedtuple_csv(joinpath(output_path, LINK_FLOWS_ARTIFACT), rows, keys(first(rows)); format)
+  return LINK_FLOWS_ARTIFACT
+end
+
 # branch_flows.csv of a state-estimation run: the flows on the estimated
 # state (calcNetLosses! has run on it), in the columns of a power flow, so
 # the line diagram shows them. The bus file is not written for such a run:

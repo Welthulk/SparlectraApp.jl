@@ -116,6 +116,24 @@ _webui_fmt(x::Real, d::Int) = isnan(x) ? "-" : Printf.format(Printf.Format("%.$(
 # a bus whose voltage a unit holds: PV or slack
 _webui_regulated_bus(nd::Node)::Bool = getNodeType(nd) in (Sparlectra.PV, Sparlectra.Slack)
 
+# whether the ends of closed link `k` stay joined over other closed links: the
+# flow then splits over a ring without impedance and the bus balances do not
+# fix it
+function _webui_link_in_ring(net::Net, k::Int)::Bool
+  net.linkVec[k].status == 1 || return false
+  reached = Set{Int}(net.linkVec[k].fromBus)
+  grown = true
+  while grown
+    grown = false
+    for (j, l) in enumerate(net.linkVec)
+      (j == k || l.status != 1 || (l.fromBus in reached) == (l.toBus in reached)) && continue
+      push!(reached, l.fromBus, l.toBus)
+      grown = true
+    end
+  end
+  return net.linkVec[k].toBus in reached
+end
+
 """
     _webui_diagram_boxes(net, output_dir; tap_positions, setpoints, parameters) -> Dict{String,Dict{String,Any}}
 
@@ -136,10 +154,13 @@ transformer has its r, x, g, b and rating there (`parameters`).
 A state-estimation run
 gives the bus results from `se_state.csv` (estimated voltage and injection)
 and the branch flows on the estimated state from `branch_flows.csv`.
+The box of a coupler (a bus link) has its flow from `link_flows.csv`, after a
+state estimation from `se_link_flows.csv`.
 """
 function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_positions::Vector{String} = String[], setpoints::Vector{String} = String[], parameters::Vector{String} = String[])::Dict{String,Dict{String,Any}}
   buses = Dict{Int,Dict{String,String}}()
   flows = Dict{Int,Dict{String,String}}()
+  link_flows = Dict{Int,NamedTuple{(:p, :q, :i, :metered),Tuple{Float64,Float64,Float64,Bool}}}()
   # an isolated bus is not part of the solved network; its box shows the
   # values of its CSV row and says first that the bus is isolated
   isolated = Set{Int}()
@@ -153,6 +174,13 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_position
     for r in _webui_read_result_csv(joinpath(output_dir, "branch_flows.csv"))
       b = tryparse(Int, get(r, "branch_index", ""))
       b === nothing || (flows[b] = r)
+    end
+    # the columns of a power flow and those of a state estimation
+    for (file, index, p, q) in (("link_flows.csv", "link_index", "p_MW", "q_MVar"), ("se_link_flows.csv", "link", "p_mw", "q_mvar"))
+      for r in _webui_read_result_csv(joinpath(output_dir, file))
+        l = tryparse(Int, get(r, index, ""))
+        l === nothing || (link_flows[l] = (p = _webui_csv_num(get(r, p, "")), q = _webui_csv_num(get(r, q, "")), i = _webui_csv_num(get(r, "i_kA", "")), metered = get(r, "source", "") in ("estimated", "measured_ls")))
+      end
     end
   end
   # a state-estimation run has no bus file: its bus results are the estimated
@@ -398,6 +426,14 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_position
     elseif it.kind === :switch
       ln = net.linkVec[it.index]
       rows = [["from bus", busname(ln.fromBus), ""], ["to bus", busname(ln.toBus), ""], ["state", ln.status == 1 ? "closed" : "open", ""]]
+      f = get(link_flows, ln.linkIdx, nothing)
+      if f !== nothing
+        to = busname(ln.toBus)
+        push!(rows, ["P towards $(to)", "", mw(f.p)], ["Q towards $(to)", "", mvar(f.q)])
+        isnan(f.i) || push!(rows, ["I", "", string(_webui_fmt(f.i, 4), " kA")])
+        # a link flow measurement decides the split of a ring
+        !f.metered && _webui_link_in_ring(net, it.index) && push!(rows, ["flow split", "", "ring of couplers, not fixed by the network"])
+      end
       boxes[key] = Dict{String,Any}("title" => "Switch $(name)", "rows" => rows)
     elseif it.kind === :shunt
       sh = net.shuntVec[it.index]

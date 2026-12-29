@@ -3618,6 +3618,41 @@ function _webui_short_circuit_status_tests()
         @test row(ibox, "state") == ["state", "", "ISOLATED (not part of the solved network)"]
         @test row(ibox, "U")[3] == "110.00 kV" && row(ibox, "P generation")[3] == "5.000 MW"
         @test !endswith(SparlectraApp._webui_diagram_boxes(net, run)["node:$(b1)"]["title"], "(isolated)")
+        # a coupler shows the flow the run computed: at Falkwik_380b hangs one
+        # line, so the coupler carries exactly what that line takes
+        case188 = joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case188.scf.json")
+        solved = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => case188, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(dir, "coupler"), "detailed_result_csv" => true))
+        @test solved["status"] == "succeeded"
+        @test "link_flows.csv" in [a["name"] for a in solved["artifacts"]]
+        net188 = SparlectraApp._webui_layout_net(case188, "")
+        coupler = SparlectraApp._webui_diagram_boxes(net188, solved["output_dir"])["switch:1"]
+        lines = SparlectraApp._webui_read_result_csv(joinpath(solved["output_dir"], "branch_flows.csv"))
+        line = only(r for r in lines if r["branch_name"] == "Eichried_Falkwik_2")
+        mw3(x) = Printf.format(Printf.Format("%.3f"), SparlectraApp._webui_csv_num(x))
+        @test row(coupler, "state")[2] == "closed"
+        @test row(coupler, "P towards Falkwik_380b") == ["P towards Falkwik_380b", "", string(mw3(line["p_to_MW"]), " MW")]
+        @test row(coupler, "Q towards Falkwik_380b")[3] == string(mw3(line["q_to_MVar"]), " Mvar")
+        @test abs(SparlectraApp._webui_csv_num(line["p_to_MW"])) > 10.0
+        @test endswith(row(coupler, "I")[3], " kA")
+        @test row(coupler, "flow split") === nothing
+        # without a run no flow, after a state estimation the one of its file
+        @test row(SparlectraApp._webui_diagram_boxes(net188, "")["switch:1"], "P towards Falkwik_380b") === nothing
+        estimated = mkpath(joinpath(dir, "coupler_se"))
+        write(joinpath(estimated, "se_link_flows.csv"), "link;name;from_bus;to_bus;p_mw;q_mvar;source;p_residual_mw;q_residual_mvar\n1;C;A;B;12,5;-3,25;state;;\n")
+        se_box = SparlectraApp._webui_diagram_boxes(net188, estimated)["switch:1"]
+        @test row(se_box, "P towards Falkwik_380b")[3] == "12.500 MW" && row(se_box, "Q towards Falkwik_380b")[3] == "-3.250 Mvar"
+        @test row(se_box, "I") === nothing
+        # three couplers in a ring: the network does not fix the split
+        ring = Net(name = "ring", baseMVA = 100.0)
+        foreach(b -> addBus!(net = ring, busName = b, vn_kV = 110.0), ("A", "B", "C", "D"))
+        foreach(((a, b),) -> addLink!(net = ring, fromBus = a, toBus = b, status = 1), (("A", "B"), ("B", "C"), ("C", "A"), ("C", "D")))
+        @test [SparlectraApp._webui_link_in_ring(ring, k) for k in 1:4] == [true, true, true, false]
+        ring.linkVec[2].status = 0
+        @test !any(k -> SparlectraApp._webui_link_in_ring(ring, k), 1:4)
+        # a net without links and a run without link flows write no file
+        none = mkpath(joinpath(dir, "no_links"))
+        @test SparlectraApp._write_link_flows_artifact(none, ring) === nothing
+        @test isempty(readdir(none))
         # the page carries the boxes; a "<" in a name cannot end the script
         page = SparlectraApp.render_line_diagram_page(net; title = "x", boxes, has_run = true)
         @test occursin("const RUN = true;", page) && occursin("\"Bus $(nb)\"", page)

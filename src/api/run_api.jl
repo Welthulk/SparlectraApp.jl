@@ -1113,6 +1113,8 @@ function _run_sparlectra_api_body(
       # partial-export behavior expected by the Web UI.
       csv_artifacts = _write_detailed_result_csv(output_path, raw_result; format = csv_format.name, config, abort_checker = () -> _check_powerflow_cancelled!(cancellation_token), timing_metadata = csv_timing_metadata)
       push!(csv_artifacts, _write_bus_powers_artifact(output_path, raw_result.net; format = csv_format.name))
+      link_flows_artifact = _write_link_flows_artifact(output_path, raw_result.net; format = csv_format.name)
+      link_flows_artifact === nothing || push!(csv_artifacts, link_flows_artifact)
       csv_export_status = haskey(csv_timing_metadata, :partial_error) ? "partial" : (raw_result.final_converged && raw_result.solution_available ? "exported" : "exported_diagnostic")
     catch err
       csv_export_error = sprint(showerror, err)
