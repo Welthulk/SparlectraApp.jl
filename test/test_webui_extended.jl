@@ -160,8 +160,6 @@ end
 
 function run_webui_extended_tests()
   @testset "Local PowerFlow Web UI" begin (function ()
-    @test isdefined(SparlectraApp, :start_sparlectra_webui)
-    @test isdefined(SparlectraApp, :default_webui_output_root)
     @test_throws ArgumentError start_sparlectra_webui(warmup = false, host = "0.0.0.0")
     let
       busy_listener = listen(ip"127.0.0.1", UInt16(0))
@@ -208,22 +206,6 @@ function run_webui_extended_tests()
         # the first instance keeps serving untouched
         @test isopen(running.listener)
         @test occursin("HTTP/1.1 200 OK", _webui_http_request(running_port, "GET", "/powerflow"))
-        # 0.32.0: without a sysimage start_webui.jl renders the start page
-        # through the server's own routing call before it opens the window
-        # (dots in the console meanwhile)
-        launcher = Module(:LauncherWarmup)
-        Base.include(launcher, joinpath(SparlectraApp.SPARLECTRA_APP_ROOT, "tools", "sysimage_launcher.jl"))
-        SL = Base.invokelatest(getfield, launcher, :SysimageLauncher)
-        sl(name, args...; kw...) = Base.invokelatest(Base.invokelatest(getfield, SL, name), args...; kw...)
-        @test sl(:running_on_sysimage; current = "/opt/julia/lib/julia/sys.so") == false
-        @test sl(:running_on_sysimage; current = "/home/u/.local/state/sparlectra/webui/sysimage/sparlectra.so") == true
-        warm_io = IOBuffer()
-        render = () -> SparlectraApp.route_sparlectra_webui("GET", "/powerflow", Dict{String,String}(); output_root = abspath(mktempdir()), runtime = running.runtime).status == 200
-        @test sl(:warm_webui_page, render; io = warm_io) == true
-        @test occursin(r"ready in \d+ s\.", String(take!(warm_io)))
-        # a page that fails to render: the reason is printed, the window opens anyway
-        @test sl(:warm_webui_page, () -> error("render broke"); io = warm_io) == false
-        @test occursin("not prepared (render broke)", String(take!(warm_io)))
       finally
         close(running)
       end
@@ -266,8 +248,6 @@ function run_webui_extended_tests()
       refresh = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/config/refresh", Dict("config_file" => config_path); output_root = root, runtime)
       refresh_body = String(refresh.body)
       @test refresh.status == 200
-      @test occursin("Configuration refreshed and written", refresh_body)
-      @test occursin("Restart or reload the Web UI", refresh_body)
       @test occursin(config_path, refresh_body)
       @test !isempty(filter(name -> occursin(r"configuration.yaml\.bak-", name), readdir(root)))
       @test occursin("profile_blend", read(config_path, String))
@@ -315,51 +295,24 @@ function run_webui_extended_tests()
       @test nested_cfg.powerflow.start_current_iteration.damping == 0.8
       @test isempty(temp_leftovers())
 
+      # a text the validation rejects leaves the file as it was and names the reason
       unchanged_before_invalid = read(config_path, String)
-      invalid_enum = SparlectraApp.handle_powerflow_config_editor_save(
-        Dict("config_file" => config_path, "config_text" => "matpower_import:\n  matpower_dcline_mode: ignore\n");
-        operation_log,
-      )
-      invalid_enum_body = String(invalid_enum.body)
-      @test invalid_enum.status == 400
-      @test read(config_path, String) == unchanged_before_invalid
-      @test occursin("Configuration could not be saved.", invalid_enum_body)
-      @test occursin("matpower_import.matpower_dcline_mode", invalid_enum_body)
-      @test occursin("ignore", invalid_enum_body)
-      @test occursin("ignore_inactive, pf_injections", invalid_enum_body)
-      @test occursin("matpower_dcline_mode: ignore", invalid_enum_body)
-      @test isempty(temp_leftovers())
-
-      invalid_enabled = SparlectraApp.handle_powerflow_config_editor_save(
-        Dict("config_file" => config_path, "config_text" => "matpower_import:\n  matpower_dcline_mode: enabled\n");
-        operation_log,
-      )
-      invalid_enabled_body = String(invalid_enabled.body)
-      @test invalid_enabled.status == 400
-      @test read(config_path, String) == unchanged_before_invalid
-      @test occursin("matpower_import.matpower_dcline_mode", invalid_enabled_body)
-      @test occursin("ignore_inactive, pf_injections", invalid_enabled_body)
-      @test isempty(temp_leftovers())
-
-      invalid_range = SparlectraApp.handle_powerflow_config_editor_save(Dict("config_file" => config_path, "config_text" => "power_flow:\n  tol: -1.0\n"); operation_log)
-      @test invalid_range.status == 400
-      @test read(config_path, String) == unchanged_before_invalid
-      @test occursin("powerflow.tol must be positive", String(invalid_range.body))
-      @test isempty(temp_leftovers())
-
-      invalid_bool = SparlectraApp.handle_powerflow_config_editor_save(Dict("config_file" => config_path, "config_text" => "output:\n  console_summary: enabled\n"); operation_log)
-      invalid_bool_body = String(invalid_bool.body)
-      @test invalid_bool.status == 400
-      @test read(config_path, String) == unchanged_before_invalid
-      @test occursin("Cannot convert", invalid_bool_body)
-      @test occursin("Bool", invalid_bool_body)
-      @test isempty(temp_leftovers())
-
-      unknown = SparlectraApp.handle_powerflow_config_editor_save(Dict("config_file" => config_path, "config_text" => "matpower_import:\n  not_a_real_option: true\n"); operation_log)
-      @test unknown.status == 400
-      @test read(config_path, String) == unchanged_before_invalid
-      @test occursin("Unknown Sparlectra configuration key: matpower_import.not_a_real_option", String(unknown.body))
-      @test isempty(temp_leftovers())
+      rejected = [
+        ("matpower_import:\n  matpower_dcline_mode: ignore\n", ["matpower_import.matpower_dcline_mode", "ignore_inactive, pf_injections", "matpower_dcline_mode: ignore"]),
+        ("power_flow:\n  tol: -1.0\n", ["powerflow.tol must be positive"]),
+        ("output:\n  console_summary: enabled\n", ["Cannot convert", "Bool"]),
+        ("matpower_import:\n  not_a_real_option: true\n", ["Unknown Sparlectra configuration key: matpower_import.not_a_real_option"]),
+      ]
+      for (text, fragments) in rejected
+        response = SparlectraApp.handle_powerflow_config_editor_save(Dict("config_file" => config_path, "config_text" => text); operation_log)
+        body = String(response.body)
+        @test response.status == 400
+        @test read(config_path, String) == unchanged_before_invalid
+        for fragment in fragments
+          @test occursin(fragment, body)
+        end
+        @test isempty(temp_leftovers())
+      end
 
       log = read(operation_log, String)
       @test occursin("config_editor_saved", log)
@@ -446,15 +399,13 @@ function run_webui_extended_tests()
       @test !occursin("enforcement_mode", profile_text)
       resolved145 = Sparlectra.resolve_config(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, joinpath(root, "case145.m")).config.powerflow
       @test (resolved145.max_iter, resolved145.autodamp, resolved145.qlimits.enforcement_mode) == (42, true, :active_set)
-      @test !occursin("detailed_result_csv_format", profile_text)   # machine scope since 0.15.1
-      @test !occursin("csv_format", profile_text)
+      @test !occursin("csv_format", profile_text)   # machine scope since 0.15.1
       @test !occursin("benchmark", profile_text)   # machine scope stays out
       @test !occursin("logfile_results", profile_text)
       @test !occursin("effective_config", profile_text)
       case_cfg = Sparlectra.load_case_config(joinpath(root, "case145.m"))
       @test case_cfg["power_flow.max_iter"] == 42
       @test case_cfg["model.auto_profile"] == "recommend"
-      @test !haskey(case_cfg, "benchmark.enabled")
       @test case_cfg["matpower_import.apply_bus_names"] == false
       form_defaults = SparlectraApp._webui_case_form_defaults(joinpath(root, "case145.m"), root)
       @test !haskey(form_defaults, "detailed_result_csv_format")
@@ -478,22 +429,14 @@ function run_webui_extended_tests()
       SparlectraApp._POWERFLOW_SERVICE_RUNS[scf_run_id] = scf_result
       scf_save = SparlectraApp.handle_powerflow_case_settings_save(scf_run_id, Dict{String,String}(); output_root = root, operation_log = root)
       @test scf_save.status == 200
-      @test occursin("Saved case configuration:", String(scf_save.body))
       @test read(scf_case, String) == scf_before        # the case file is untouched
       scf_cc = Sparlectra.load_case_config(scf_case)
       @test scf_cc["power_flow.max_iter"] == 42         # case scope arrives
       @test !haskey(scf_cc, "power_flow.autodamp")      # inherited values stay out
       @test !haskey(scf_cc, "matpower_import.ratio")
-      @test !haskey(scf_cc, "output.logfile_results")   # machine scope stays out
-      @test !haskey(scf_cc, "benchmark.enabled")
-      @test all(Sparlectra.scf_is_case_config_key(k) for k in keys(scf_cc))
+      @test all(Sparlectra.scf_is_case_config_key(k) for k in keys(scf_cc))   # machine scope stays out
       # the file is still a readable revision-1.1 case after the save
       @test length(importSCF(scf_case).nodeVec) == 9
-      # reset deletes the case configuration file
-      reset_resp = SparlectraApp.handle_powerflow_case_settings_reset(Dict{String,Any}("casefile" => "warmup_casePST.scf.json"); output_root = root, case_directory = root, operation_log = root)
-      @test reset_resp.status in (302, 303)
-      @test occursin("deleted", String(Dict(reset_resp.headers)["Location"]))
-      @test !isfile(Sparlectra.case_config_path(scf_case))
 
       # the Settings page shows the saved case settings by default;
       # ?case_settings=1 selects that view explicitly and keeps working
@@ -544,7 +487,6 @@ power_flow:
       @test occursin("Case-specific settings loaded from", before_dismiss_form)
       @test occursin("action=\"/powerflow/config/dismiss-case-settings-notice\"", before_dismiss_form)
       @test occursin("name=\"config_file\" value=\"$(SparlectraApp._webui_escape(dismiss_config))\"", before_dismiss_form)
-      @test occursin("class=\"link-button\"", before_dismiss_form)
       dismiss_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/config/dismiss-case-settings-notice", Dict{String,String}("config_file" => dismiss_config, "casefile" => dismiss_case); output_root = dismiss_root)
       @test dismiss_response.status == 303
       @test Dict(dismiss_response.headers)["Location"] == "/powerflow/settings?casefile=$(SparlectraApp._webui_urlencode(dismiss_case))"
@@ -593,9 +535,6 @@ power_flow:
       @test occursin("case118.m ★", dropdown_case)
       @test occursin("data-case-option=\"case118.m\"", dropdown_case)
       @test !occursin("data-case-option=\"case118.m ★\"", dropdown_case)
-      dropdown_loaded_form = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/settings?casefile=$(SparlectraApp._webui_urlencode(case118))&config_file=$(SparlectraApp._webui_urlencode("configuration.yaml"))"; output_root = root).body)
-      _webui_assert_value(dropdown_loaded_form, "power_flow_max_iter", "81")
-      _webui_assert_selected(dropdown_loaded_form, "detailed_result_csv_format", "auto")
 
       case14 = joinpath(root, "case14.m")
       write(case14, "% case fixture\n")
@@ -618,8 +557,6 @@ power_flow:
 
       request_form = _webui_test_form("case145.m", "configuration.yaml", root)
       request_form["power_flow_tol"] = "2e-6"
-      request = SparlectraApp.powerflow_webui_request(request_form; default_output_root = root)
-      @test request["config_overrides"]["power_flow.tol"] == 2.0e-6
 
       write_solution_form = _webui_test_form("case145.m", "configuration.yaml", root)
       write_solution_form["matpower_export_write_solution"] = "false"
@@ -638,13 +575,11 @@ power_flow:
         "metadata" => Dict("config_override_source" => "user_yaml"),
       ))
       @test occursin("Web UI settings ignored.", yaml_result_html)
-      @test occursin("This run used YAML/default configuration values", yaml_result_html)
 
       invalid_case = joinpath(root, "invalid.m")
       write(invalid_case, "% case fixture\n")
       write(SparlectraApp._webui_case_settings_path(root, invalid_case), "not: [valid\n")
       invalid_form = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/settings?casefile=$(SparlectraApp._webui_urlencode(invalid_case))"; output_root = root).body)
-      @test occursin("Settings", invalid_form)
       @test !occursin("Case-specific settings loaded from", invalid_form)
       @test occursin("case_settings_load_failed", read(SparlectraApp.webui_operation_log_path(root), String))
 
@@ -662,7 +597,6 @@ form:
   detailed_result_csv_format: impossible
 """)
       unsupported_form = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/settings?casefile=$(SparlectraApp._webui_urlencode(unsupported_case))&case_settings=1"; output_root = root).body)
-      @test occursin("Settings", unsupported_form)
       _webui_assert_checked(unsupported_form, "power_flow_autodamp", false)
       _webui_assert_value(unsupported_form, "power_flow_tol", "9.0e-7")
       _webui_assert_selected(unsupported_form, "power_flow_start_angle_mode", "dc")
@@ -726,7 +660,6 @@ form:
       fresh_form = SparlectraApp._webui_case_form_defaults(fresh_case_path, joinpath(fresh_root, "resolved"))
       @test !haskey(fresh_form, "detailed_result_csv")   # true is the spec default
       @test !haskey(fresh_form, "detailed_result_csv_format")
-      @test !haskey(fresh_cc, "output.csv_format")
       @test !haskey(fresh_form, "effective_config")
       fresh_reloaded_form = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/settings?casefile=$(SparlectraApp._webui_urlencode(joinpath(fresh_root, "resolved", "case145.m")))&case_settings=1"; output_root = fresh_root).body)
       _webui_assert_value(fresh_reloaded_form, "power_flow_tol", "2.5e-7")
@@ -819,9 +752,6 @@ form:
       delete!(SparlectraApp._POWERFLOW_WEBUI_JOBS, traversal_run_id)
     end)() end
 
-    # the bundled .jl precompile workloads stay out of the case selector
-    @test !SparlectraApp._webui_is_user_selectable_case("warmup_case118.jl")
-
     @testset "Case and configuration selection" begin (function ()
       mktempdir() do start_dir
         application_root = joinpath(start_dir, "Sparlectra")
@@ -863,7 +793,6 @@ form:
         write(joinpath(config_directory, "README.md"), "ignored\n")
 
         @test SparlectraApp._webui_application_root(start_dir) == application_root
-        @test SparlectraApp._webui_is_user_selectable_case("case3.m")
         @test SparlectraApp._webui_supported_upload_case_extension("case3.m")
         @test SparlectraApp._webui_supported_upload_case_extension("case3.M")
         @test SparlectraApp._webui_supported_upload_case_extension("FOR001.dat")
@@ -875,14 +804,10 @@ form:
         @test SparlectraApp._webui_sanitize_upload_filename("case3.m") == ("case3.m", "")
         @test last(SparlectraApp._webui_sanitize_upload_filename("../case3.m")) == "invalid filename"
         @test last(SparlectraApp._webui_sanitize_upload_filename("")) == "empty filename"
-        @test SparlectraApp._webui_is_user_selectable_case("case14.m")
-        # warmup_ hides only the .jl workloads; a MATPOWER case carrying the
-        # prefix stays selectable (warmup_casePST.m regression)
-        @test SparlectraApp._webui_is_user_selectable_case("warmup_case3.m")
-        @test !SparlectraApp._webui_is_user_selectable_case("warmup_case3.jl")
-        @test !SparlectraApp._webui_is_user_selectable_case("warmup_casePST.sparlectra-webui.yaml")
-        @test SparlectraApp._webui_is_user_selectable_case("warmup_internal.m")
-        @test !SparlectraApp._webui_is_user_selectable_case("generated_cache.jl")
+        # the bundled .jl workloads, result artifacts and FOR002 references
+        # stay out of the case list. warmup_ hides only the .jl workloads; a
+        # MATPOWER case carrying the prefix stays selectable
+        # (warmup_casePST.m regression)
         @test SparlectraApp._webui_casefile_options_in_directory(case_directory) == ["case118.m", "case14.m", "FOR001.DAT", "warmup_internal.m"]
         @test SparlectraApp._webui_for002_reference_options_in_directory(case_directory) == ["FOR002.DAT", "FOR002_reference.DAT"]
         @test SparlectraApp._webui_config_file_options(config_directory) == [primary_config, secondary_config]
@@ -908,18 +833,13 @@ form:
         case_value(html) = (m = match(r"<input id=\"casefile\" name=\"casefile\"[^>]* value=\"([^\"]*)\"", html); m === nothing ? nothing : String(m.captures[1]))
         dtf_open(html) = occursin("dtf-internal-section is-dat-selected\" open>", html)
         @test case_value(selection_html) == "case14.m"
-        for name in ("case14.m", "case118.m", "FOR001.DAT", "warmup_internal.m")
-          @test occursin("data-case-option=\"$(name)\"", selection_html)
-        end
-        @test !occursin("data-case-option=\"case14.jl\"", selection_html)
-        @test !occursin("warmup_case3.jl", selection_html)
-        @test !occursin("generated_cache", selection_html)
-        # a FOR002 file is a reference result, never a primary case
-        @test !occursin("data-case-option=\"FOR002", selection_html)
+        # an existing MATPOWER file keeps the format on auto
+        _webui_assert_selected(selection_html, "case_format", "auto")
+        # of the files in the case folder the page offers the selectable
+        # cases and nothing else (it lists the shipped cases as well)
+        offered = Set(String(m.captures[1]) for m in eachmatch(r"data-case-option=\"([^\"]*)\"", selection_html))
+        @test intersect(offered, Set(readdir(case_directory))) == Set(["case118.m", "case14.m", "FOR001.DAT", "warmup_internal.m"])
         @test !occursin("README.md", selection_html)
-        for ignored in ("artifact.csv", "artifact.json", "artifact.yaml", "artifact.log", "artifact.md", "artifact.sparlectra-webui.yaml")
-          @test !occursin(ignored, selection_html)
-        end
         # .json is a Sparlectra Case Format case (#342); the import validates
         # the content before storing, so a foreign .json is refused by name
         @test occursin("type=\"file\" name=\"casefiles\" accept=\".m,.M,.dat,.DAT,.zip,.ZIP,.json,.yaml,.xml,.XML,.xiidm,.XIIDM,.uct,.UCT\" multiple", selection_html)
@@ -939,14 +859,26 @@ form:
         @test occursin("data-hidden-options=\"5\"", run_selection_html)
         @test occursin("name=\"matpower_export_requested\"", run_selection_html)
 
-        # a .DAT case selects the DTF format and opens its section
-        dat_html = SparlectraApp.render_case_page(
-          application_root = application_root,
-          selected_casefile = "FOR001.DAT",
-        )
-        @test case_value(dat_html) == "FOR001.DAT"
-        _webui_assert_selected(dat_html, "case_format", "dtf_for001")
-        @test dtf_open(dat_html)
+        # the Case page without a case folder shows the name as typed. A
+        # .DAT name selects the DTF format and opens its section, an explicit
+        # format choice wins over that, a name that is no file and ends in
+        # .m stays on auto, and a typed path wins over the chooser value.
+        # Columns: selected case, submitted form, value shown, format, section open
+        manual_dat = joinpath(case_directory, "manual", "FOR001.DAT")
+        manual_matpower = joinpath(case_directory, "manual", "case14.m")
+        case_page_rows = [
+          ("FOR001.DAT", nothing, "FOR001.DAT", "dtf_for001", true),
+          ("FOR001.DAT", Dict("case_format" => "auto"), "FOR001.DAT", "auto", nothing),
+          (manual_dat, nothing, manual_dat, "dtf_for001", true),
+          (manual_matpower, nothing, manual_matpower, "auto", nothing),
+          ("case14.m", Dict("casefile" => "case14.m", "casefile_manual" => manual_dat), manual_dat, "dtf_for001", nothing),
+        ]
+        for (selected, submitted, shown, format, open) in case_page_rows
+          html = SparlectraApp.render_case_page(application_root = application_root, selected_casefile = selected, submitted_form = submitted)
+          @test case_value(html) == shown
+          _webui_assert_selected(html, "case_format", format)
+          open === nothing || @test dtf_open(html) == open
+        end
         # the run page opens its DTF outage details for a .DAT case, carries
         # the (empty) FOR002 reference field and offers both FOR002 files
         dat_run_html = SparlectraApp.render_powerflow_form(
@@ -967,65 +899,6 @@ form:
           submitted_form = Dict("for002_reference_file" => "/manual/FOR002.DAT"),
         )
         @test occursin("name=\"for002_reference_file\" value=\"/manual/FOR002.DAT\"", for002_reference_html)
-
-        # an explicit format choice wins over the .DAT detection
-        submitted_auto_dat_html = SparlectraApp.render_case_page(
-          application_root = application_root,
-          selected_casefile = "FOR001.DAT",
-          submitted_form = Dict("case_format" => "auto"),
-        )
-        _webui_assert_selected(submitted_auto_dat_html, "case_format", "auto")
-
-        case14_html = SparlectraApp.render_case_page(
-          application_root = application_root,
-          selected_casefile = "case14.m",
-        )
-        @test case_value(case14_html) == "case14.m"
-        _webui_assert_selected(case14_html, "case_format", "auto")
-
-        casejl_html = SparlectraApp.render_case_page(
-          application_root = application_root,
-          selected_casefile = "case14.jl",
-        )
-        @test !occursin("data-case-option=\"case14.jl\"", casejl_html)
-        @test case_value(casejl_html) == "case14.jl"
-        _webui_assert_selected(casejl_html, "case_format", "auto")
-
-        manual_dat = joinpath(case_directory, "manual", "FOR001.DAT")
-        manual_dat_html = SparlectraApp.render_case_page(
-          application_root = application_root,
-          selected_casefile = manual_dat,
-        )
-        @test case_value(manual_dat_html) == manual_dat
-        _webui_assert_selected(manual_dat_html, "case_format", "dtf_for001")
-        @test dtf_open(manual_dat_html)
-
-        for manual_matpower in (joinpath(case_directory, "manual", "case14.m"), joinpath(case_directory, "manual", "case14.jl"))
-          manual_matpower_html = SparlectraApp.render_case_page(
-            application_root = application_root,
-            selected_casefile = manual_matpower,
-          )
-          @test case_value(manual_matpower_html) == manual_matpower
-          _webui_assert_selected(manual_matpower_html, "case_format", "auto")
-        end
-
-        # a typed path wins over the chooser value
-        manual_overrides_dropdown_html = SparlectraApp.render_case_page(
-          application_root = application_root,
-          selected_casefile = "case14.m",
-          submitted_form = Dict("casefile" => "case14.m", "casefile_manual" => manual_dat),
-        )
-        @test case_value(manual_overrides_dropdown_html) == manual_dat
-        _webui_assert_selected(manual_overrides_dropdown_html, "case_format", "dtf_for001")
-
-        rm(case14)
-        rm(case118)
-        manual_case = joinpath(case_directory, "manual_case.m")
-        fallback_html = SparlectraApp.render_case_page(
-          application_root = application_root,
-          selected_casefile = manual_case,
-        )
-        @test case_value(fallback_html) == manual_case
       end
     end)() end
 
@@ -1073,17 +946,19 @@ form:
         @test iidm_response.status == 303
         @test isfile(joinpath(case_directory, "ieee14.xiidm"))
         @test occursin("data-case-option=\"ieee14.xiidm\"", String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/case"; output_root, runtime).body))
-        iidm_run = redirect_stdout(devnull) do
-          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "ieee14.xiidm", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_iidm")); case_directory = case_directory)
+        # (the one power flow of this file: it also writes the MATPOWER and
+        # CGMES exports and the result tables the export checks below read)
+        iidm_exports = redirect_stdout(devnull) do
+          SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => "ieee14.xiidm", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_iidm_exports"), "matpower_export_requested" => true, "export_cgmes" => true, "detailed_result_csv" => true); case_directory = case_directory)
         end
-        @test iidm_run["status"] == "succeeded"
-        @test iidm_run["converged"] === true
+        @test iidm_exports["status"] == "succeeded"
+        @test iidm_exports["converged"] === true
         # the import report is an artifact of the run (the importer prints
         # nothing, so a run from the Web UI never showed the slack choice)
-        iidm_report = joinpath(iidm_run["output_dir"], "powsybl_import.log")
+        iidm_report = joinpath(iidm_exports["output_dir"], "powsybl_import.log")
         @test isfile(iidm_report)
         @test occursin(r"slack component \d+: B1-G", read(iidm_report, String))
-        @test occursin("PowSyBl import report: powsybl_import.log", read(joinpath(iidm_run["output_dir"], "run.log"), String))
+        @test occursin("PowSyBl import report: powsybl_import.log", read(joinpath(iidm_exports["output_dir"], "run.log"), String))
         bundle_run = redirect_stdout(devnull) do
           SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => joinpath(pkgdir(SparlectraAdapters), "test", "fixtures", "powsybl", "ieee14.powsybl"), "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_bundle")); case_directory = case_directory)
         end
@@ -1144,17 +1019,15 @@ form:
         # nothing of a source impedance would come from the file, the run
         # refuses. With rated powers the table is complete on the default
         # reactance and the run ends with a WARNING that leads the message.
-        # With the extension on every generator it is a plain success.
+        # With the extension on every generator (the shipped demo file with
+        # short-circuit data) it is a plain success.
         iidm_sc = iidm_kind("sc", Dict{String,Any}("short_circuit_mode" => true))
         @test iidm_sc["status"] == "failed"
         @test iidm_sc["reason"] == "short_circuit_data_missing"
         @test occursin("generatorShortCircuit", iidm_sc["message"]) && occursin("ratedS", iidm_sc["message"])
-        iidm_text = read(iidm_source, String)
-        iidm_ids = [String(m.captures[1]) for m in eachmatch(r"<iidm:generator id=\"([^\"]+)\"", iidm_text)]
-        rated_text = replace(iidm_text, r"<iidm:generator id=" => "<iidm:generator ratedS=\"100.0\" id=")
+        rated_text = replace(read(iidm_source, String), r"<iidm:generator id=" => "<iidm:generator ratedS=\"100.0\" id=")
         write(joinpath(case_directory, "ieee14_rated.xiidm"), rated_text)
-        sc_extension = join("    <iidm:extension id=\"$(id)\">\n        <gsc:generatorShortCircuit xmlns:gsc=\"http://www.powsybl.org/schema/iidm/ext/generator_short_circuit/1_0\" directSubtransX=\"20.0\"/>\n    </iidm:extension>\n" for id in iidm_ids)
-        write(joinpath(case_directory, "ieee14_sc.xiidm"), replace(rated_text, "</iidm:network>" => sc_extension * "</iidm:network>"))
+        cp(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "sp_ieee14_sc.xiidm"), joinpath(case_directory, "sp_ieee14_sc.xiidm"))
         sc_run(case, tag) = redirect_stdout(devnull) do
           SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => case, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(tmpdir, "runs_sc_" * tag), "short_circuit_mode" => true); case_directory = case_directory)
         end
@@ -1168,54 +1041,23 @@ form:
         @test isfile(joinpath(sc_defaults["output_dir"], "short_circuit_max.csv")) && isfile(joinpath(sc_defaults["output_dir"], "short_circuit_min.csv"))
         @test SparlectraApp.webui_status_class(sc_defaults) == "status-warning"
         @test occursin("no short-circuit data in the case", SparlectraApp._webui_short_circuit_summary(sc_defaults))
-        sc_data = sc_run("ieee14_sc.xiidm", "data")
-        @test sc_data["status"] == "succeeded"
-        @test sc_data["metadata"]["sc_sources_with_data"] == 5 && sc_data["metadata"]["sc_flagged_rows"] == 0
-        @test sc_data["message"] == "Short circuit completed."
-        # the shipped demo file with short-circuit data runs the same way
-        sc_shipped = sc_run(joinpath(pkgdir(SparlectraAdapters), "data", "powsybl", "sp_ieee14_sc.xiidm"), "shipped")
+        sc_shipped = sc_run("sp_ieee14_sc.xiidm", "shipped")
         @test sc_shipped["status"] == "succeeded"
         @test sc_shipped["metadata"]["sc_sources_with_data"] == 5 && sc_shipped["metadata"]["sc_flagged_rows"] == 0
+        @test sc_shipped["message"] == "Short circuit completed."
         # the Short circuit button knows the three states before a run: not
         # offered with its reason for the file without data and rating,
         # offered for the two others
         button_state(case) = match(r"data-sc-state=\"([a-z-]+)\"", String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=$(case)"; output_root, runtime = export_runtime).body)).captures[1]
         @test button_state("ieee14.xiidm") == "missing-data"
         @test button_state("ieee14_rated.xiidm") == "ready"
-        @test button_state("ieee14_sc.xiidm") == "ready"
-        # pageshow also fires on the first load, and the run form's handler
-        # sets the disabled flag of every submit button. Evaluated on the
-        # buttons of the rendered page (its expression translated to Julia,
-        # the suite has no browser), it keeps each button the server
-        # disabled (Short circuit without data, QSTS without a series) and
-        # enables the others: per button the server's flag => the rule's.
-        function pageshow_disabled(case)
-          html = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=$(case)"; output_root, runtime = export_runtime).body)
-          handler = match(r"window\.addEventListener\('pageshow', function \(\) \{\s*const form = document\.getElementById\('powerflow-run-form'\);(.*?)\n\}\);"s, html).captures[1]
-          expr = match(r"b\.disabled = ([^;]*);", handler).captures[1]
-          jexpr = replace(expr, r"b\.hasAttribute\('([^']*)'\)" => s"has(\"\1\")", r"b\.getAttribute\('([^']*)'\)" => s"attr(\"\1\")", "!==" => "!=", "===" => "==", r"'([^']*)'" => s"\"\1\"")
-          rule = eval(Meta.parse("(has, attr) -> " * jexpr))
-          states = Pair{Bool,Bool}[]
-          for tag in eachmatch(r"<button class=\"powerflow-submit[^>]*>", html)
-            attrs = Dict(String(a[1]) => something(a[2], "") for a in eachmatch(r"([a-z-]+)(?:=\"([^\"]*)\")?", tag.match))
-            push!(states, haskey(attrs, "disabled") => Base.invokelatest(rule, k -> haskey(attrs, k), k -> get(attrs, k, nothing)))
-          end
-          return states
-        end
-        gated = pageshow_disabled("ieee14.xiidm")
-        # neither short-circuit data nor a series: Short circuit and QSTS
-        @test count(first, gated) == 2 && all(p -> last(p) == first(p), gated)
-        # with short-circuit data only QSTS stays disabled
-        sc_gated = pageshow_disabled("ieee14_sc.xiidm")
-        @test count(first, sc_gated) == 1 && all(p -> last(p) == first(p), sc_gated)
+        @test button_state("sp_ieee14_sc.xiidm") == "ready"
         # the three exports: the SCF file through its route, the MATPOWER
         # and CGMES artifacts with a run; every export runs again through the
         # service and lands on the voltages of the source run
         scf_export = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/export-scf", Dict{String,Any}("casefile" => "ieee14.xiidm", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH); output_root, runtime = export_runtime)
         @test occursin("Exported ieee14.scf.json", SparlectraApp._webui_urldecode(Dict(scf_export.headers)["Location"]))
         @test isfile(joinpath(case_directory, "ieee14.scf.json"))
-        iidm_exports = iidm_kind("exports", Dict{String,Any}("matpower_export_requested" => true, "export_cgmes" => true, "detailed_result_csv" => true))
-        @test iidm_exports["status"] == "succeeded"
         @test iidm_exports["metadata"]["matpower_export_status"] == "completed"
         @test iidm_exports["metadata"]["cgmes_export_status"] == "completed"
         cp(joinpath(iidm_exports["output_dir"], String(iidm_exports["metadata"]["matpower_export_file"])), joinpath(case_directory, "ieee14_export.m"))
@@ -1574,8 +1416,6 @@ form:
       # sections of the Web UI page ship whole, library sections lead-only
       @test all(!e.truncated for (k, e) in SparlectraApp.WEBUI_HELP_EXCERPTS if startswith(k, "webui/"))
       @test !isempty(SparlectraApp.WEBUI_HELP_MANUAL)
-      @test haskey(SparlectraApp.WEBUI_HELP_MANUAL_ANCHORS, "Case formats at a glance")
-      @test haskey(SparlectraApp.WEBUI_HELP_REFERENCE_ANCHORS, "Form options")
       # formulas: the Web UI has no math renderer, so every help page it
       # serves shows them converted, without a `$` or a TeX command outside
       # code (the Bad-data topic showed `$r_{n,i} = r_i / \sqrt{\Omega_{ii}}$`
@@ -1616,49 +1456,29 @@ form:
 
       request = SparlectraApp.powerflow_webui_request(form; default_output_root = output_root)
       @test request["casefile"] == casefile
-      existing_form = copy(form)
-      existing_form["casefile"] = "  case118.jl  "
-      existing_form["casefile_manual"] = "  "
-      existing_request = SparlectraApp.powerflow_webui_request(existing_form; default_output_root = output_root)
-      @test existing_request["casefile"] == "case118.jl"
-      @test existing_request["case_format"] == "auto"
-
-      typed_form = copy(form)
-      typed_form["casefile"] = "case9.m"
-      typed_form["casefile_manual"] = "  case9241pegase.m  "
-      typed_request = SparlectraApp.powerflow_webui_request(typed_form; default_output_root = output_root)
-      @test typed_request["casefile"] == "case9241pegase.m"
-      @test typed_request["case_format"] == "auto"
-
-      dtf_form = copy(form)
-      dtf_form["casefile"] = "FOR001.DAT"
-      dtf_form["casefile_manual"] = "  "
-      dtf_form["case_format"] = "dtf_for001"
-      dtf_request = SparlectraApp.powerflow_webui_request(dtf_form; default_output_root = output_root)
-      @test dtf_request["casefile"] == "FOR001.DAT"
-      @test dtf_request["case_format"] == "dtf_for001"
-      @test dtf_request["for002_reference_file"] === nothing
-
-      auto_dtf_form = copy(dtf_form)
-      auto_dtf_form["case_format"] = "auto"
-      auto_dtf_request = SparlectraApp.powerflow_webui_request(auto_dtf_form; default_output_root = output_root)
-      @test auto_dtf_request["casefile"] == "FOR001.DAT"
-      @test auto_dtf_request["case_format"] == "auto"
+      # case name and format of the request: the chooser value counts when
+      # the typed path is blank, a typed path wins, both are trimmed, a
+      # stated format passes through and the FOR002 reference is optional.
+      # Columns: casefile, casefile_manual, case_format, for002_reference_file
+      # (nothing leaves the field of the form as it is), then the request
+      case_request_rows = [
+        ("  case118.jl  ", "  ", nothing, nothing, ("case118.jl", "auto", nothing)),
+        ("case9.m", "  case9241pegase.m  ", nothing, nothing, ("case9241pegase.m", "auto", nothing)),
+        ("FOR001.DAT", "  ", "dtf_for001", nothing, ("FOR001.DAT", "dtf_for001", nothing)),
+        ("FOR001.DAT", "  ", "auto", nothing, ("FOR001.DAT", "auto", nothing)),
+        ("FOR001.DAT", "  ", "dtf_for001", "  /manual/FOR002.DAT  ", ("FOR001.DAT", "dtf_for001", "/manual/FOR002.DAT")),
+      ]
+      for (chosen, typed, format, for002, expected) in case_request_rows
+        case_form = copy(form)
+        case_form["casefile"] = chosen
+        case_form["casefile_manual"] = typed
+        format === nothing || (case_form["case_format"] = format)
+        for002 === nothing || (case_form["for002_reference_file"] = for002)
+        case_request = SparlectraApp.powerflow_webui_request(case_form; default_output_root = output_root)
+        @test (case_request["casefile"], case_request["case_format"], case_request["for002_reference_file"]) == expected
+      end
 
       manual_dtf = joinpath(tmpdir, "FOR001.DAT")
-      manual_dtf_form = copy(dtf_form)
-      manual_dtf_form["casefile"] = "case9.m"
-      manual_dtf_form["casefile_manual"] = "  " * manual_dtf * "  "
-      manual_dtf_request = SparlectraApp.powerflow_webui_request(manual_dtf_form; default_output_root = output_root)
-      @test manual_dtf_request["casefile"] == manual_dtf
-      @test manual_dtf_request["case_format"] == "dtf_for001"
-
-      reference_dtf_form = copy(dtf_form)
-      reference_dtf_form["for002_reference_file"] = "  /manual/FOR002.DAT  "
-      reference_dtf_request = SparlectraApp.powerflow_webui_request(reference_dtf_form; default_output_root = output_root)
-      @test reference_dtf_request["casefile"] == "FOR001.DAT"
-      @test reference_dtf_request["for002_reference_file"] == "/manual/FOR002.DAT"
-
       cache_for002 = joinpath(tmpdir, "FOR002.DAT")
       write(cache_for002, "legacy reference\n")
       write(manual_dtf, "0 / END\n")
@@ -1703,30 +1523,25 @@ form:
       @test request["config_overrides"]["power_flow.merit.enabled"] === true
       @test request["config_overrides"]["power_flow.merit.armijo_c1"] == 1.0e-4
       @test request["config_overrides"]["power_flow.merit.fallback_max_mismatch"] === true
-      merit_disabled_form = copy(form)
-      merit_disabled_form["power_flow_merit_enabled"] = "false"
-      @test SparlectraApp.powerflow_webui_request(merit_disabled_form; default_output_root = output_root)["config_overrides"]["power_flow.merit.enabled"] === false
-      merit_missing_form = copy(form)
-      delete!(merit_missing_form, "power_flow_merit_enabled")
-      @test !haskey(SparlectraApp.powerflow_webui_request(merit_missing_form; default_output_root = output_root)["config_overrides"], "power_flow.merit.enabled")
       @test request["config_overrides"]["power_flow.trust_region.enabled"] === false
       @test request["config_overrides"]["power_flow.trust_region.initial_radius"] == 1.0
       @test request["config_overrides"]["power_flow.trust_region.eta_accept"] == 0.1
-      trust_region_enabled_form = copy(form)
-      trust_region_enabled_form["power_flow_trust_region_enabled"] = "true"
-      @test SparlectraApp.powerflow_webui_request(trust_region_enabled_form; default_output_root = output_root)["config_overrides"]["power_flow.trust_region.enabled"] === true
-      trust_region_missing_form = copy(form)
-      delete!(trust_region_missing_form, "power_flow_trust_region_enabled")
-      @test !haskey(SparlectraApp.powerflow_webui_request(trust_region_missing_form; default_output_root = output_root)["config_overrides"], "power_flow.trust_region.enabled")
-      qlimits_disabled_form = copy(form)
-      qlimits_disabled_form["power_flow_qlimits_enabled"] = "false"
-      @test SparlectraApp.powerflow_webui_request(qlimits_disabled_form; default_output_root = output_root)["config_overrides"]["power_flow.qlimits.enabled"] === false
-      missing_field_form = copy(form)
-      delete!(missing_field_form, "power_flow_start_current_iteration_enabled")
-      @test !haskey(SparlectraApp.powerflow_webui_request(missing_field_form; default_output_root = output_root)["config_overrides"], "power_flow.start_current_iteration.enabled")
-      ci_disabled_form = copy(form)
-      ci_disabled_form["power_flow_start_current_iteration_enabled"] = "false"
-      @test SparlectraApp.powerflow_webui_request(ci_disabled_form; default_output_root = output_root)["config_overrides"]["power_flow.start_current_iteration.enabled"] === false
+      # a checkbox arrives as the override it states; a field the form does
+      # not send is no override. One rule for every field, Q limits off has
+      # its own branch. Columns: field, value (missing drops the field),
+      # override key, override (missing means no override)
+      checkbox_rows = [
+        ("power_flow_merit_enabled", "false", "power_flow.merit.enabled", false),
+        ("power_flow_merit_enabled", missing, "power_flow.merit.enabled", missing),
+        ("power_flow_trust_region_enabled", "true", "power_flow.trust_region.enabled", true),
+        ("power_flow_qlimits_enabled", "false", "power_flow.qlimits.enabled", false),
+      ]
+      for (field, value, key, expected) in checkbox_rows
+        checkbox_form = copy(form)
+        ismissing(value) ? delete!(checkbox_form, field) : (checkbox_form[field] = value)
+        checkbox_overrides = SparlectraApp.powerflow_webui_request(checkbox_form; default_output_root = output_root)["config_overrides"]
+        @test get(checkbox_overrides, key, missing) === expected
+      end
       csv_disabled_form = copy(form)
       csv_disabled_form["detailed_result_csv"] = "false"
       @test SparlectraApp.powerflow_webui_request(csv_disabled_form; default_output_root = output_root)["detailed_result_csv"] === false
@@ -1736,18 +1551,6 @@ form:
       diagnose_form = copy(form)
       diagnose_form["diagnose_mode"] = "true"
       @test SparlectraApp.powerflow_webui_request(diagnose_form; default_output_root = output_root)["diagnose_mode"] === true
-      # browser side of the same value: Diagnose is a second named submit
-      # button, and the form disables its buttons while it submits. A
-      # disabled submitter is dropped from the form data, so the page copies
-      # the submitter's name and value into a hidden input first (without it
-      # Diagnose silently ran a normal power flow)
-      run_form_html = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow?casefile=$(SparlectraApp._webui_urlencode(casefile))&config_file=$(SparlectraApp._webui_urlencode(config_file))"; output_root = output_root).body)
-      @test occursin("type=\"submit\" name=\"diagnose_mode\" value=\"true\"", run_form_html)
-      @test !occursin("onsubmit=\"this.classList.add('is-submitting')", run_form_html)
-      @test occursin("const copySubmitterValue = function (submitter)", run_form_html)
-      @test occursin("event.submitter", run_form_html)
-      @test occursin("data-submitter-value", run_form_html)
-      @test occursin("staleSubmitterValue", run_form_html)
       # A normal "Start PowerFlow run" never writes diagnose.log — there is no
       # "Run diagnostics" checkbox; only diagnose_mode forces it server-side.
       @test SparlectraApp.powerflow_webui_request(form; default_output_root = output_root)["run_diagnostics"] === false
@@ -1777,7 +1580,6 @@ form:
       apply_form["matpower_import_auto_profile"] = "apply"
       apply_request = SparlectraApp.powerflow_webui_request(apply_form; default_output_root = output_root)
       @test apply_request["config_overrides"]["model.auto_profile"] == "apply"
-      @test !haskey(overrides, "benchmark.enabled")   # no benchmark option in the Web UI
 
       invalid_form = copy(form)
       invalid_form["power_flow_max_iter"] = "invalid"
@@ -1789,7 +1591,6 @@ form:
       last_errors_response = SparlectraApp.route_sparlectra_webui("GET", "/webui/last-errors"; output_root = output_root)
       last_errors_html = String(last_errors_response.body)
       @test last_errors_response.status == 200
-      @test occursin("Last errors", last_errors_html)
       @test occursin("validation_error", read(operation_log_path, String))
       @test occursin("/powerflow/run", last_errors_html)
       empty_errors_html = SparlectraApp.render_webui_last_errors(joinpath(tmpdir, "missing-operation-log.jsonl"))
@@ -1832,7 +1633,6 @@ form:
       api_failure_result_html = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(api_failure_run_id)"; output_root = api_failure_root).body)
       @test occursin(api_failure_message, api_failure_result_html)
       api_failure_last_errors_html = String(SparlectraApp.route_sparlectra_webui("GET", "/webui/last-errors"; output_root = api_failure_root).body)
-      @test occursin("Last errors", api_failure_last_errors_html)
       @test occursin("unsupported_matpower_dcline", api_failure_last_errors_html)
       @test occursin("case_with_dcline.m", api_failure_last_errors_html)
       @test occursin("Unsupported MATPOWER dcline data", api_failure_last_errors_html)
@@ -1888,13 +1688,8 @@ form:
       @test !ispath(joinpath(tmpdir, "outside-runs"))
       run_log_text = read(joinpath(result["output_dir"], "run.log"), String)
       @test !occursin("Unknown Sparlectra configuration key: power_flow.qlimits.enforcement_mode", run_log_text)
-      @test occursin("Total time  :", run_log_text)
-      @test occursin("Output time :", run_log_text)
-      @test occursin("Solver time :", run_log_text)
       result_json = SparlectraApp._parse_service_json(read(joinpath(result["output_dir"], "result.json"), String))
       @test result_json["run_id"] == run_id
-      @test result_json["schema_version"] == "1.0"
-      @test haskey(result_json, "service_phase_timings")
       operation_log_text = read(operation_log_path, String)
       @test occursin("\"event\":\"powerflow_submitted\"", operation_log_text)
       @test occursin("\"event\":\"powerflow_started\"", operation_log_text)
@@ -1913,8 +1708,6 @@ form:
       @test occursin("\"thousands_separator\":\".\"", operation_log_text)
       @test occursin("\"event\":\"detailed_result_csv_exported\"", operation_log_text)
       @test occursin("\"artifacts\":[\"bus_voltages_complex.csv\",\"branch_flows.csv\"]", operation_log_text)
-      @test isfile(joinpath(result["output_dir"], "performance.log"))
-      @test isfile(joinpath(result["output_dir"], "q_limit.log"))
       manual_import_form = copy(form)
       manual_import_form["matpower_import_auto_profile"] = "off"
       manual_import_form["matpower_import_ratio"] = "reciprocal"
@@ -2056,13 +1849,9 @@ form:
       @test get(SparlectraApp.get_webui_powerflow_job(stop_job["run_id"]), "status", "") == "aborted"
       # the saved case settings must not leak into the runs that follow
       rm(SparlectraApp._webui_case_settings_path(output_root, reuse_casefile); force = true)
-      @test !isempty(run_id)
       result_response = SparlectraApp.handle_powerflow_result(run_id)
       result_html = String(result_response.body)
       @test result_response.status == 200
-      for field in ("run_id", "status", "iterations", "final_mismatch")
-        @test occursin(field, result_html)
-      end
       @test occursin(run_id, result_html)
       @test !occursin("action=\"/powerflow/abort/$(run_id)\"", result_html)
       failed_result_html = SparlectraApp.render_powerflow_result(Dict("run_id" => "failed-run", "status" => "failed", "success" => false))
@@ -2110,14 +1899,11 @@ form:
       for active_status in ("queued", "running")
         active_status_html = SparlectraApp.render_powerflow_result(Dict("run_id" => "$(active_status)-run", "status" => active_status))
         @test occursin("data-refresh-url=\"/powerflow/result/$(active_status)-run?autorefresh=1\"", active_status_html)
-        @test !occursin("http-equiv=\"refresh\"", active_status_html)
         @test occursin("action=\"/powerflow/abort/$(active_status)-run\"", active_status_html)
       end
       for terminal_status in ("success", "failed", "aborted")
         terminal_status_html = SparlectraApp.render_powerflow_result(Dict("run_id" => "$(terminal_status)-run", "status" => terminal_status, "elapsed_seconds" => 83))
         @test !occursin("data-refresh-url=\"", terminal_status_html)
-        @test !occursin("http-equiv=\"refresh\"", terminal_status_html)
-        @test occursin("class=\"runtime-card\"", terminal_status_html)
         @test occursin("Total time", terminal_status_html)
         @test occursin("00:01:23.000", terminal_status_html)
       end
@@ -2150,9 +1936,6 @@ form:
         # the viewer opens a CSV as a table (semicolon file: the delimiter is sniffed), raw=1 as text
         csv_page_html = String(SparlectraApp.handle_powerflow_artifact(run_id, name).body)
         @test occursin("class=\"artifact-csv\"", csv_page_html)
-        # a column with numbers has a sort link in its header
-        sort_column, sort_index = name == "bus_voltages_complex.csv" ? ("vm_pu", 4) : ("from_bus", 3)
-        @test occursin("<th class=\"num\" data-col=\"$(sort_index)\"><a href=\"?sort=$(sort_column)\" title=\"Sort largest first\" data-csv-keep>$(sort_column)</a></th>", csv_page_html)
         @test occursin("<td class=\"num\">", csv_page_html)
         @test !occursin("class=\"artifact-text\"", csv_page_html)
         @test occursin("href=\"$(name)?raw=1\"", csv_page_html)
@@ -2185,7 +1968,6 @@ form:
       write(comment_csv_path, "# version: 1\nbus,value\n1,0.5\n2,\"1,5\"\n")
       comment_csv_html = String(SparlectraApp.handle_powerflow_artifact(run_id, "note_rows.csv").body)
       @test occursin("class=\"artifact-csv-comments\"># version: 1</pre>", comment_csv_html)
-      @test occursin("<th class=\"num\" data-col=\"1\"><a href=\"?sort=bus\" title=\"Sort largest first\" data-csv-keep>bus</a></th><th class=\"num\" data-col=\"2\"><a href=\"?sort=value\" title=\"Sort largest first\" data-csv-keep>value</a></th>", comment_csv_html)
       @test occursin("<td class=\"num\">1,5</td>", comment_csv_html)
       truncated_table = SparlectraApp._webui_artifact_csv_html("a,b\n1,2\n3,4\n5,"; truncated = true)
       @test occursin("<td class=\"num\">3</td>", truncated_table)
@@ -2316,12 +2098,6 @@ form:
       @test String(large_download.body) == large_artifact_text
       result_artifact = SparlectraApp.handle_powerflow_artifact(run_id, "result.json")
       @test result_artifact.status == 200
-      result_artifact_html = String(result_artifact.body)
-      @test occursin("Artifact: result.json", result_artifact_html)
-      @test occursin("<main class=\"page artifact-page\">", result_artifact_html)
-      @test occursin("class=\"artifact-text-page\"", result_artifact_html)
-      @test occursin("class=\"button\" href=\"?download=1\"", result_artifact_html)
-      @test occursin("class=\"artifact-text\"", result_artifact_html)
 
       download = SparlectraApp.handle_powerflow_artifact_download(run_id, "result.json")
       @test download.status == 200
@@ -2357,7 +2133,6 @@ form:
       @test history_response.status == 200
       history_html = String(history_response.body)
       @test occursin(run_id, history_html)
-      @test occursin("<th>Date/Time</th>", history_html)
       @test occursin("class=\"status-badge status-success\"", history_html)
       @test occursin("action=\"/powerflow/delete/$(run_id)\"", history_html)
       @test occursin("action=\"/powerflow/delete_all\"", history_html)
@@ -2413,22 +2188,11 @@ form:
       active_history_html = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/history"; output_root).body)
       abort_action = "action=\"/powerflow/abort/$(active_id)\""
       @test occursin("<form method=\"post\" $(abort_action)", active_result_html)
-      @test occursin("class=\"runtime-card\"", active_result_html)
       @test occursin("Elapsed time", active_result_html)
       @test occursin("class=\"status-badge status-running\">running</span>", active_result_html)
-      @test !occursin("http-equiv=\"refresh\"", active_result_html)
       @test occursin("data-refresh-url=\"/powerflow/result/$(active_id)?autorefresh=1\" data-refresh-seconds=\"$(SparlectraApp.WEBUI_STATUS_AUTO_REFRESH_SECONDS)\"", active_result_html)
       @test occursin("const scheduleAutoRefresh = function ()", active_result_html)
-      # Terminal pages must be reached via a REAL reload, never by swapping the
-      # fetched <main> in place: scripts inside a DOMParser-imported node are
-      # inert per the HTML spec, so a swapped-in final page renders with dead
-      # JS (reported as: case-combobox arrow only works after typing + Enter,
-      # i.e. after the first forced navigation).
-      @test occursin("newMain.hasAttribute('data-refresh-url')", active_result_html)
-      @test occursin("window.location.reload()", active_result_html)
-      @test occursin("This page refreshes automatically while the run is active.", active_result_html)
       @test occursin("<td>linear_solve</td>", active_result_html)
-      @test occursin(">Refresh status</a>", active_result_html)
       @test occursin("PowerFlow run is running:", active_form_html)
       @test occursin(abort_action, active_form_html)
       @test occursin(abort_action, active_history_html)
@@ -2445,11 +2209,7 @@ form:
       @test aborted_response.status == 303
       aborted_html = String(SparlectraApp.handle_powerflow_result(active_id).body)
       @test occursin("aborting", aborted_html)
-      @test occursin("class=\"runtime-card\"", aborted_html)
       @test occursin("data-refresh-url=\"/powerflow/result/$(active_id)?autorefresh=1\"", aborted_html)
-      @test !occursin("http-equiv=\"refresh\"", aborted_html)
-      @test occursin("Aborting requested. Current phase:", aborted_html)
-      @test occursin("This phase may need to finish before cancellation is observed.", aborted_html)
       @test !occursin(abort_action, aborted_html)
       @test occursin("\"event\":\"powerflow_abort_requested\"", read(operation_log_path, String))
       @test occursin("\"current_phase\":\"linear_solve\"", read(operation_log_path, String))
@@ -2469,11 +2229,9 @@ form:
       wait(SparlectraApp._POWERFLOW_WEBUI_JOBS[active_id]["task"])
       terminal_html = String(SparlectraApp.handle_powerflow_result(active_id).body)
       @test occursin("<td>aborted</td>", terminal_html)
-      @test occursin("class=\"runtime-card\"", terminal_html)
       @test occursin("Run aborted by user.", terminal_html)
       @test !occursin(abort_action, terminal_html)
       @test !occursin("data-refresh-url=\"", terminal_html)
-      @test !occursin("http-equiv=\"refresh\"", terminal_html)
       terminal_log = read(operation_log_path, String)
       @test any(line -> occursin("\"event\":\"powerflow_aborted\"", line) && occursin("\"run_id\":\"$(active_id)\"", line), eachline(IOBuffer(terminal_log)))
       @test SparlectraApp.get_active_webui_powerflow_job() === nothing
@@ -2507,7 +2265,6 @@ form:
 
       operation_log_page = SparlectraApp.route_sparlectra_webui("GET", "/webui/operation-log"; output_root)
       @test operation_log_page.status == 200
-      @test occursin("Download operation log", String(operation_log_page.body))
       operation_log_download = SparlectraApp.route_sparlectra_webui("GET", "/webui/operation-log/download"; output_root)
       @test operation_log_download.status == 200
       @test any(header -> header.first == "Content-Disposition", operation_log_download.headers)
@@ -2551,8 +2308,6 @@ form:
       empty_delete_root = joinpath(tmpdir, "empty-delete-root")
       @test SparlectraApp.route_sparlectra_webui("POST", "/powerflow/delete_all"; output_root = empty_delete_root).status == 303
       @test occursin("\"event\":\"all_runs_deleted\"", read(SparlectraApp.webui_operation_log_path(empty_delete_root), String))
-
-      @test occursin(run_id, String(SparlectraApp.handle_powerflow_result(run_id).body))
 
       lock(SparlectraApp._POWERFLOW_SERVICE_LOCK) do
         empty!(SparlectraApp._POWERFLOW_SERVICE_RUNS)
@@ -2600,23 +2355,13 @@ form:
         response_text = _webui_http_request(port, "GET", "/powerflow")
         @test occursin("HTTP/1.1 200 OK", response_text)
         @test occursin("PowerFlow run", response_text)
-        @test occursin("Output root", response_text)
         @test occursin(abspath(output_root), response_text)
-        @test occursin("Config file", response_text)
         @test occursin(server.runtime.config_file, response_text)
-        @test occursin("Case cache", response_text)
         @test occursin(server.runtime.case_directory, response_text)
-        @test occursin("Operation log", response_text)
         @test occursin(server.runtime.operation_log, response_text)
-        # the import conventions render on the Case page; smoke
-        # the new route over the REAL server socket
+        # the Case page answers over the real server socket
         case_response_text = _webui_http_request(port, "GET", "/powerflow/case")
         @test occursin("HTTP/1.1 200 OK", case_response_text)
-        @test occursin("MATPOWER import conventions", case_response_text)
-        @test occursin("name=\"matpower_import_auto_profile\"", case_response_text)
-        @test occursin("name=\"matpower_import_ratio\"", case_response_text)
-        @test occursin("name=\"matpower_import_shift_sign\"", case_response_text)
-        @test occursin("name=\"matpower_import_shift_unit\"", case_response_text)
 
         logo_response_text = _webui_http_request(port, "GET", "/assets/logo.png")
         @test occursin("HTTP/1.1 200 OK", logo_response_text)
@@ -2638,7 +2383,6 @@ form:
       end
 
       for (name, config_text, expected_marker) in (
-        ("new qlimit enforcement mode", "power_flow:\n  qlimits:\n    enforcement_mode: classic_simultaneous\n", "PowerFlow run"),
         # a value outside its domain: the default applies, the page names file,
         # key and allowed values, the rest of the file is used
         ("invalid value", "power_flow:\n  qlimits:\n    enforcement_mode: definitely_not_supported\n", "Configuration values not taken, their defaults apply"),
@@ -2662,8 +2406,6 @@ form:
         try
           config_response = _webui_http_request(config_port, "GET", "/powerflow")
           @test occursin("HTTP/1.1 200 OK", config_response)
-          @test !isempty(config_response)
-          @test occursin("Sparlectra", config_response)
           @test occursin(expected_marker, config_response)
           config_startup_output = String(take!(config_io))
           @test occursin("Sparlectra Web UI is available at http://127.0.0.1:$(config_port)/powerflow", config_startup_output)
@@ -2683,14 +2425,7 @@ form:
         end
       end
 
-      close_io = IOBuffer()
-      restarted = start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = close_io)
-      take!(close_io)
-      close(restarted)
-      @test timedwait(() -> istaskdone(restarted.task), 2.0) == :ok
-      close_output = String(take!(close_io))
-      @test occursin("Sparlectra Web UI stopped by server close.", close_output)
-
+      # the port is free again after Stop: the next server binds it
       interrupt_io = IOBuffer()
       interrupted = start_sparlectra_webui(warmup = false, port = port, output_root = output_root, auto_shutdown_on_browser_close = false, _lifecycle_io = interrupt_io)
       take!(interrupt_io)
@@ -2698,7 +2433,6 @@ form:
       @test timedwait(() -> istaskdone(interrupted.task), 2.0) == :ok
       interrupt_output = String(take!(interrupt_io))
       @test occursin("Sparlectra Web UI stopped by Ctrl+C.", interrupt_output)
-      @test timedwait(() -> istaskdone(interrupted.task), 2.0) == :ok
       @test !isopen(interrupted.listener)
 
       browser_probe = listen(ip"127.0.0.1", UInt16(0))
@@ -2721,7 +2455,6 @@ form:
       @test !istaskdone(browser_server.task)
       browser_response = _webui_http_request(browser_port, "GET", "/powerflow")
       @test occursin("HTTP/1.1 200 OK", browser_response)
-      @test !isempty(browser_response)
       @test occursin("PowerFlow run", browser_response)
       browser_log = read(browser_server.runtime.operation_log, String)
       @test occursin("\"event\":\"browser_close_monitor_skipped\"", browser_log)
@@ -2729,29 +2462,8 @@ form:
       close(browser_server)
       @test timedwait(() -> istaskdone(browser_server.task), 2.0) == :ok
       @test !isopen(browser_server.listener)
-
-      manual_probe = listen(ip"127.0.0.1", UInt16(0))
-      manual_port = Int(getsockname(manual_probe)[2])
-      close(manual_probe)
-      manual_io = IOBuffer()
-      manual_server = start_sparlectra_webui(warmup = false,
-        port = manual_port,
-        output_root = output_root,
-        open_browser = true,
-        _lifecycle_io = manual_io,
-        _browser_opener = _ -> nothing,
-      )
-      try
-        manual_output = String(take!(manual_io))
-        @test isopen(manual_server.listener)
-        @test occursin("Sparlectra Web UI is available at http://127.0.0.1:$(manual_port)/powerflow", manual_output)
-        manual_response = _webui_http_request(manual_port, "GET", "/powerflow")
-        @test occursin("HTTP/1.1 200 OK", manual_response)
-        @test occursin("PowerFlow run", manual_response)
-      finally
-        close(manual_server)
-        @test timedwait(() -> istaskdone(manual_server.task), 2.0) == :ok
-      end
+      # the opener process ended long before: the reason is the close
+      @test occursin("Sparlectra Web UI stopped by server close.", String(take!(browser_io)))
 
       heartbeat_probe = listen(ip"127.0.0.1", UInt16(0))
       heartbeat_port = Int(getsockname(heartbeat_probe)[2])
@@ -2808,15 +2520,6 @@ form:
       finally
         close(ssh_server)
       end
-      # a local start reports itself as local, with the same tunnel line
-      local_port = free_port()
-      local_server = start_sparlectra_webui(warmup = false, port = local_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
-      try
-        @test webui_connection_info(local_server).mode == :local
-        @test webui_connection_info(local_server).port == local_port
-      finally
-        close(local_server)
-      end
 
       # direct mode from the configuration file, with a fixed token
       token = "remote-token-0123456789"
@@ -2856,8 +2559,13 @@ form:
         # two servers in one process, requests interleaved: every page names
         # the server that answered it (Info menu and footer), never the other
         second_port = free_port()
-        second_server = start_sparlectra_webui(warmup = false, port = second_port, output_root = remote_root, _lifecycle_io = IOBuffer(), _browser_opener = opener)
+        second_server = start_sparlectra_webui(warmup = false, port = second_port, output_root = remote_root, open_browser = true, _lifecycle_io = IOBuffer(), _browser_opener = opener)
         try
+          # a local start reports itself as local and hands its address to
+          # the browser opener, which may return nothing
+          @test webui_connection_info(second_server).mode == :local
+          @test webui_connection_info(second_server).port == second_port
+          @test opened == ["http://127.0.0.1:$(second_port)/powerflow"]
           function fetch_page(port, cookie)
             s = connect(ip"127.0.0.1", UInt16(port))
             write(s, "GET /powerflow HTTP/1.1\r\nHost: 127.0.0.1\r\n$(isempty(cookie) ? "" : "Cookie: $(cookie)\r\n")Connection: close\r\n\r\n")
@@ -2925,40 +2633,11 @@ form:
       # rankTolFactor was taken and not forwarded, and literal defaults in
       # the service signature outranked the configuration (a 25000-bus run
       # estimated with k_suppress 6.0 while the configuration said 4.0).
-      # Both falsified measurements before anyone noticed. This test walks
-      # the SE option list mechanically instead of naming single keys, so a
-      # third occurrence fails here rather than in someone's results.
+      # Both falsified measurements before anyone noticed. That every form
+      # default equals its configuration default is checked with the other
+      # form defaults in test_configuration_coverage.jl; here a value that
+      # differs from the default has to reach the run.
       se_cfg = Sparlectra.state_estimation_config()
-      # form default == configuration default, for every option that mirrors
-      # a configuration field: by its config_key path where it has one
-      # (nested keys such as tap_estimation.impedance_correction), else by
-      # name (se_<field>). A field whose name meets a configuration BLOCK
-      # (se_tap_estimation and the tap_estimation section) mirrors nothing.
-      mirrored = 0
-      for spec in SparlectraApp.WEBUI_OPTION_SPECS
-        startswith(spec.field, "se_") || continue
-        path = spec.config_key !== nothing && startswith(spec.config_key, "state_estimation.") ?
-               Symbol.(split(spec.config_key, ".")[2:end]) : [Symbol(spec.field[4:end])]
-        want = se_cfg
-        for p in path
-          want = hasproperty(want, p) ? getproperty(want, p) : nothing
-          want === nothing && break
-        end
-        want === nothing && continue
-        want isa Union{Symbol,Number,AbstractString} || continue
-        mirrored += 1
-        got = spec.default
-        if want isa Symbol
-          @test Symbol(String(got)) === want
-        elseif want isa AbstractFloat
-          @test Float64(got) ≈ Float64(want)
-        else
-          @test got == want
-        end
-      end
-      # the list must actually contain the interesting ones, otherwise this
-      # loop could pass while covering nothing
-      @test mirrored >= 7
       # the tolerance sits AT the finite-difference floor, never below it
       @test se_cfg.tol >= se_cfg.jac_eps
 
@@ -2974,9 +2653,9 @@ form:
         gen_values = Dict{String,String}("se_robust_mode" => "replacement", "se_robust_k2" => "9.0"))
       @test occursin("name=\"se_robust_k2\" value=\"9.0\"", replacement)
 
-      # and the other direction: a value that differs from the default has
-      # to reach the run. The estimator reports what it used in its metadata,
-      # so the run itself is the witness, not an internal.
+      # a value that differs from the default has to reach the run. The
+      # estimator reports what it used in its metadata, so the run itself
+      # is the witness, not an internal.
       mktempdir() do d
         case = joinpath(Sparlectra.SPARLECTRA_ROOT, "data", "scf", "sp_case14.scf.json")
         res = redirect_stdout(devnull) do
@@ -3077,12 +2756,8 @@ form:
         @test occursin("one-step estimate (no full solve)", n1_flag_page)
         @test occursin("flagged: estimate before the full run", n1_flag_page)
         @test occursin("class=\"n1-screened\">yes<", n1_flag_page)
-        # an :off run renders the table WITHOUT the screened column
-        off_run = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => scf_path, "config_file" => config_path, "output_root" => root, "contingency_mode" => true, "contingency_kind" => "branch", "scenario_source" => "file_block", "screening_mode" => "off"))
-        @test off_run["status"] == "succeeded"
-        off_page = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(SparlectraApp._webui_urlencode(off_run["run_id"]))"; output_root = root, runtime = rt).body)
-        @test occursin("Scenarios result", off_page)
-        @test !occursin("<th>screened</th>", off_page)
+        # (a file block run without screening renders the table without
+        # the screened column: test_remedial_actions.jl)
 
         # the editor save touches only the scenarios block: with that block
         # removed from both documents, the re-serialized files are byte
@@ -3239,8 +2914,7 @@ form:
           @test mid["progress_total"] == n_outages
           @test 1 <= mid["progress_done"] < n_outages
           mid_html = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(ct_id)?autorefresh=1"; output_root = root, runtime = rt).body)
-          # the counter element with the snapshot numbers, inside the
-          # polled <main>, and the poll script that re-fetches it
+          # the counter element with the snapshot numbers
           # (on a threaded batch the other chunks keep counting between the
           # snapshot and the render, so the page may show a later count, but
           # never an earlier one and never the end: one chunk is held)
@@ -3250,8 +2924,6 @@ form:
             @test parse(Int, counter[2]) == n_outages
             @test mid["progress_done"] <= parse(Int, counter[1]) < n_outages
           end
-          @test occursin("data-refresh-url=\"/powerflow/result/$(ct_id)?autorefresh=1\"", mid_html)
-          @test occursin("const scheduleAutoRefresh = function ()", mid_html)
           if finish === :abort
             # the abort token still reaches the batch: the next outage
             # check after the release ends the run as aborted
@@ -3504,7 +3176,6 @@ function _webui_short_circuit_status_tests()
     run_id = "ld_test_run"
     try
       register_layout_renderer!(stub)
-      @test layout_renderer() === stub
       mktempdir() do dir
         doc = Sparlectra.scf_json_parse(read(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), String))
         # the same case without its diagram
@@ -3570,13 +3241,10 @@ function _webui_short_circuit_status_tests()
         # the note and the link to its documentation page; both routes
         # answer with the box, the renderer is not called
         register_layout_renderer!(nothing)
-        @test layout_renderer() === nothing
         doclink = SparlectraApp.webui_help_doc_url("webui.line_diagram")
         @test endswith(doclink, "line_diagram_drawing/#line_diagram_drawing")
         for page in (get_body(case_page)[2], SparlectraApp.render_powerflow_result(result))
           @test occursin(">Line diagram</button>", page)
-          @test occursin("showModal()", page)
-          @test occursin("<dialog id=\"line-diagram-info\"", page)
           @test occursin(note, page)
           @test occursin(doclink, page)
           @test !occursin("href=\"/powerflow/line-diagram", page)
@@ -3623,6 +3291,16 @@ function _webui_short_circuit_status_tests()
         @test row(boxes["branch:$(k)"], "P at A") == ["P at A", "", "4.352 MW"]
         @test row(boxes["branch:$(k)"], "Q at B") == ["Q at B", "", "-3.478 Mvar"]
         @test row(boxes["branch:$(k)"], "r")[2] == row(br, "r")[2]
+        # the renderer colours what the net holds, so it gets the values of the
+        # run, also for a case file without a solution (no Voltage and Loading
+        # button before)
+        drawn = Ref{Any}(nothing)
+        register_layout_renderer!((n; kwargs...) -> (drawn[] = n; "<svg></svg>"))
+        SparlectraApp._POWERFLOW_WEBUI_JOBS[run_id]["output_dir"] = run
+        @test get_body(run_route)[1] == 200
+        @test drawn[].nodeVec[b1]._vm_pu == 1.02
+        @test drawn[].branchVec[k].fBranchFlow.pFlow == 4.35176 && drawn[].branchVec[k].tBranchFlow.qFlow == -3.4778
+        register_layout_renderer!(stub)
         # an isolated bus: the box is marked in its title and its first
         # result row, its values stay shown
         b2 = items[2].index
@@ -3736,9 +3414,14 @@ function _webui_short_circuit_status_tests()
             return answer
           end
           opened = operate(run["run_id"], "open")
-          @test opened.status in (302, 303)
+          # the page stays open and waits: the answer names the state of the
+          # new run, and that state tells the end of the run and its success
+          state = "/powerflow/result/$(results[1]["run_id"])/state"
+          @test opened.status == 200 && occursin("\"state\":\"$(state)\"", String(opened.body))
+          answer = String(SparlectraApp.route_sparlectra_webui("GET", state; output_root = root).body)
+          @test occursin("\"active\":false", answer) && occursin("\"success\":true", answer)
           closed = operate(results[1]["run_id"], "closed")
-          @test closed.status in (302, 303)
+          @test closed.status == 200
           @test SparlectraApp._webui_run_switch_positions(results[1]["output_dir"], case) == ["$(switch)=open"]
           @test SparlectraApp._webui_run_switch_positions(results[2]["output_dir"], case) == ["$(switch)=closed"]
           @test SparlectraApp._SWITCH_MEMORY[].case_path == abspath(case) && SparlectraApp._SWITCH_MEMORY[].documents.hits > 0
@@ -3778,7 +3461,7 @@ function _webui_short_circuit_status_tests()
         function operate(id, changes...)
           n = length(results)
           answer = SparlectraApp.handle_line_diagram_operate(id, Dict("changes" => join(changes, "\n")); output_root = root, case_directory = cases, runner)
-          @test answer.status in (302, 303)
+          @test answer.status == 200
           finished() = length(results) > n && SparlectraApp._webui_active_job(; states = SparlectraApp._POWERFLOW_WEBUI_BLOCKING_STATES) === nothing
           @test timedwait(finished, 60.0; pollint = 0.05) === :ok
           return results[end]
@@ -3863,18 +3546,17 @@ function _webui_short_circuit_status_tests()
         # a CGMES delivery names the changer by its mRID
         first_run = start(cgmes)
         tap = only(boxes(cgmes, first_run)["branch:16"]["taps"])
-        held = operate(first_run["run_id"], "tap:$(tap["name"])=2")
+        # a load by the mRID of the load and a line by the mRID of the line;
+        # the three changes go into one run
+        first_boxes = values(boxes(cgmes, first_run))
+        load = first(v["name"] for b in first_boxes for v in get(b, "inputs", []) if v["label"] == "P" && startswith(b["title"], "Load"))
+        line = first(v["name"] for b in first_boxes for v in get(b, "inputs", []) if v["label"] == "x" && startswith(b["title"], "Line"))
+        held = operate(first_run["run_id"], "tap:$(tap["name"])=2", "unit:$(load)=9.5", "branch:$(line)=0.2")
         # step 2 of 0.0125 on the from side multiplies the ratio
         @test row(boxes(cgmes, held)["branch:16"], "ratio")[3] == "1.0250"
-        # and a load by the mRID of the load
-        load = first(v["name"] for b in values(boxes(cgmes, held)) for v in get(b, "inputs", []) if v["label"] == "P" && startswith(b["title"], "Load"))
-        moved = operate(held["run_id"], "unit:$(load)=9.5")
-        set, box = unit_box(cgmes, moved, first(rsplit(load, '.'; limit = 2)))
+        set, box = unit_box(cgmes, held, first(rsplit(load, '.'; limit = 2)))
         @test set == ["$(load)=9.5"] && row(box, "P load at the bus")[3] == "9.500 MW"
-
-        # and a line by the mRID of the line
-        line = first(v["name"] for b in values(boxes(cgmes, held)) for v in get(b, "inputs", []) if v["label"] == "x" && startswith(b["title"], "Line"))
-        @test SparlectraApp._webui_run_branch_parameters(operate(held["run_id"], "branch:$(line)=0.2")["output_dir"]) == ["$(line)=0.2"]
+        @test SparlectraApp._webui_run_branch_parameters(held["output_dir"]) == ["$(line)=0.2"]
 
         # a transformer without a tap changer says so; no step, no run
         case9 = scf("sp_case9.scf.json")

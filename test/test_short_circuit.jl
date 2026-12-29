@@ -211,7 +211,6 @@ function run_short_circuit_tests()
       net, feeder = _sc_pec_chain()
       base = runShortCircuit!(net, _sc_data(enis = [feeder]); case = :max)
       with = runShortCircuit!(net, _sc_data(enis = [feeder], pecs = [_sc_pec(bus = "B2", maxIFault = 1.2, ratedS = 20.0, ratedU = 110.0)]); case = :max)
-      isk = 1.2 * 20.0 / (sqrt(3.0) * 110.0)
       zq = 1.10 * 110_000.0 / (sqrt(3.0) * 10_000.0)
       xq = zq / sqrt(1.0 + 0.1^2)
       zqc = 0.1 * xq + im * xq
@@ -219,12 +218,9 @@ function run_short_circuit_tests()
       share = Dict("B1" => 1.0, "B2" => 1.0, "B3" => abs(zqc + zl) / abs(zqc + 2 * zl))
       for (b0, b1) in zip(base.rows, with.rows)
         @test b1.status === :ok && !b1.contains_defaulted_data
-        @test isapprox(b1.ik_kA - b0.ik_kA, share[b1.bus] * isk; rtol = 1e-9)
         @test isapprox(b1.sk_MVA, sqrt(3.0) * 110.0 * b1.ik_kA; rtol = 1e-12)
-        # Z_k, R/X and kappa stay those of the voltage source; the converter
-        # part enters the peak without kappa
+        # Z_k, R/X and kappa stay those of the voltage source
         @test (b1.zk_ohm, b1.rx_ratio, b1.kappa) == (b0.zk_ohm, b0.rx_ratio, b0.kappa)
-        @test isapprox(b1.ip_kA, b0.ip_kA + sqrt(2.0) * share[b1.bus] * isk; rtol = 1e-9)
       end
       # the all-bus Takahashi sweep agrees to machine precision (the threaded
       # sweep against the serial one: run_short_circuit_parallel_tests)

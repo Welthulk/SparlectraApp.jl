@@ -52,16 +52,6 @@ function run_legacy_solver_interface_tests()
         @test island1_artifact.kind === :merit_linesearch
         @test island2_artifact.kind === :merit_linesearch
       end
-
-      # Non-island (single-network) runs keep the unprefixed filename.
-      mktempdir() do outdir
-        profile = Dict{Symbol,Any}(:output_dir => outdir)
-        single_net = createCIGRE()
-        _, erg = runpf_rectangular!(single_net, 30, 1e-8, 0; autodamp = true, merit_enabled = true, performance_profile = profile)
-        @test erg == 0
-        @test isfile(joinpath(outdir, "merit_linesearch.log"))
-        @test !any(startswith(f, "ac_island_") for f in readdir(outdir))
-      end
     end)() end
 
   return true

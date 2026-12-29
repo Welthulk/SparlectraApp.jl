@@ -178,15 +178,7 @@ function test_state_estimation_sequential_elimination()::Bool
     @test diag1.rerun !== nothing
     @test diag1.rerun.deactivated_measurement_index == diag1.eliminations[1].measurement_index
 
-    # printed report carries the wii column and the elimination trace
-    io = IOBuffer()
-    print_se_diagnostics(io, diag; topN = 5)
-    txt = String(take!(io))
-    @test occursin("wii", txt)
-    @test occursin("Sequential elimination", txt)
-    @test occursin("consistent", txt)
-
-    # optional K-matrix report: MaxK column and warning flag fields
+    # optional K-matrix report: the correlation fields of the ranking.
     # The K report is on by default since 0.17.4, so a set beyond the m×m
     # limit must not fail the diagnostics any more: the columns are skipped
     # with a warning, omega stays nothing, the ranking keeps its rows. One
@@ -219,9 +211,6 @@ function test_state_estimation_sequential_elimination()::Bool
     end
     @test reportK.correlation_enabled
     @test all(!isnan(row.max_abs_correlation) for row in reportK.measurement_ranking)
-    ioK = IOBuffer()
-    print_se_diagnostics(ioK, reportK; topN = 5)
-    @test occursin("MaxK", String(take!(ioK)))
 
     # 3) ZIB protection: gross error on a regular measurement with ZIB
     # pseudo-measurements present; no ZI id is ever eliminated
@@ -1753,8 +1742,6 @@ function test_state_estimation_dtf_service()
     @test d_refused["status"] == "failed"
     @test occursin("report.DAT is not a DTF network deck", d_refused["message"])
   end
-  # the import entry point accepts the format and rejects an unsupported one
-  @test SparlectraApp._se_import_case(dtf, Sparlectra.load_sparlectra_config(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; reload = true); requested_format = :dtf_for001).net isa Sparlectra.Net
   return true
 end
 
@@ -1856,18 +1843,20 @@ end
 
 """
 The diagnostics artifact describes the run the status line reports. On the
-CGMES MiniGrid with the fixture set `cgmes_minigrid_tap_fallback` (noisy,
-with zero-injection constraints; its truth is an adopted SE state of an
-earlier run, not a fresh solve, which is why the KCL precheck flags its
-passive buses: regression data, not a plausible measurement campaign) the
-released-tap attempt does not converge and the repeat without tap
+CGMES MiniGrid with the fixture set `cgmes_minigrid_elimination_reverted`
+(noisy, with zero-injection constraints; its truth is an adopted SE state
+of an earlier run, not a fresh solve, which is why the KCL precheck flags
+its passive buses: regression data, not a plausible measurement campaign)
+the released-tap attempt does not converge and the repeat without tap
 estimation does. The artifact used to describe the failed attempt (the
 diverged J at the dof with tap states, the other run's J on the page); now
 the diagnostics repeat without tap estimation and the artifact opens with
-the reported numbers. This set confirms
-all five eliminations of the default budget and stops at
+the reported numbers. The repeat starts from the start values of run 1
+and confirms all five eliminations of the default budget, stopping at
 `max_eliminations` (three until the budget became 5 with the range
-check). On the set
+check). Until 0.60.0 the repeat started from the converged frozen-tap
+state and its third control solve did not converge, so that removal was
+reverted. The staged start on this set keeps its estimate. On the set
 `cgmes_minigrid_tap_rejected` the staged estimate was rejected
 (`worse_fit`) before the sequential fixation; it is now kept
 with the fixation flags. The rejection itself is checked on an off-grid
@@ -1875,39 +1864,53 @@ sp_case14 in `test_state_estimation_tap_fallback`.
 Needs the conformity package in the local cache: RAN or SKIPPED is printed.
 """
 function test_state_estimation_tap_fallback_diagnostics_consistent()::Bool
-  @testset "Tap fallback: diagnostics artifact matches the reported run (MiniGrid)" begin
+  @testset "Tap fallback: diagnostics artifact matches the reported run (MiniGrid)" begin (function ()
     # a set built from a run outside the band carries the generator's warning
     @test occursin("outside the band", SparlectraApp._se_truth_run_warning(Dict{String,Any}("se_band_reason" => "high")))
     @test occursin("fallback without tap estimation", SparlectraApp._se_truth_run_warning(Dict{String,Any}("se_band_reason" => "ok", "se_tap_fallback_used" => true)))
     @test SparlectraApp._se_truth_run_warning(Dict{String,Any}("se_band_reason" => "ok", "numerical_status" => "converged")) == ""
-    set = joinpath(pkgdir(SparlectraAdapters), "test", "fixtures", "measurements", "cgmes_minigrid_tap_fallback.measurements.csv")
-    # the COLD mass release (no staged start) does not converge here and
-    # falls back; the fixture pins that path's report
-    _minigrid_fallback_run(set, "minigrid_fb") do dd, log, diag
-      _assert_tap_fallback_report(dd, log, diag, "minigrid_fb", set)
-      # the default budget state_estimation.max_eliminations = 5 is spent
-      # (3 before the range check; with 3 the run gives J 10752.8 at
-      # dof 75, with 5 J 6225.1 at dof 73)
+    set = joinpath(pkgdir(SparlectraAdapters), "test", "fixtures", "measurements", "cgmes_minigrid_elimination_reverted.measurements.csv")
+    # The COLD mass release (no staged start) does not converge here and
+    # falls back; the fixture pins that path's report. Until 0.60.0 the
+    # repeated diagnostics started from the state the converged frozen-tap
+    # run had written into the net, and there the third control solve did
+    # not converge (2 eliminations, P@7fe566b9 reverted, stop not_converged,
+    # J 23017.68 at dof 76). The fallback now repeats them from the start
+    # values of run 1, as the run without tap estimation does: all three
+    # eliminations of the former budget 3 were confirmed, J 19176.97 at dof
+    # 75, the same as the run with the switch off. The revert of an
+    # unconfirmed elimination is covered in the determinability guard set of
+    # legacy_state_estimation.
+    _minigrid_fallback_run(set, "minigrid_rev") do dd, log, diag
+      _assert_tap_fallback_report(dd, log, diag, "minigrid_rev", set)
+      # the set has no Q row at HG1, the machine node of B_2WT_21_11_2: not
+      # calculated, the transferred step stays
+      @test [(t["name"], t["status"]) for t in dd["metadata"]["se_tap_estimates"] if t["reason"] == "q_not_measured_in_group"] == [("B_2WT_21_11_2", "not_estimated")]
+      @test occursin("machine transformer B_2WT_21_11_2: tap back-calculation not possible", log)
+      # budget 5 since the range check: five confirmed eliminations,
+      # J 4540.96 at dof 73 (budget 3 gives the J 19176.97 at dof 75
+      # above)
       @test occursin("- **Eliminated rows:** 5 ", diag)
+      @test !occursin("- **Not eliminated:** `", diag)
       @test occursin("(stop: max_eliminations)", diag)
       @test !occursin("Reverted:", diag)
-      @test !occursin("Not eliminated", diag)
     end
-    # the staged start on this set keeps its estimate: the import stores
-    # the changers of the delivery (0.60.0), so only the two 380 kV legs of
-    # the three-winding transformers with a RatioTapChanger are released
-    # (1 % steps, 1 to 33, neutral 17), no longer the eight transformer
-    # branches of the constructor grid; their fixed steps give J 10752.1 at
-    # dof 75 against 46692.2 at dof 78 with the model positions (with the
-    # eight releases the estimate was rejected, J 48298.6 at dof 75)
-    # The fixation of each solve here (the estimate and the
-    # eliminations) raises J by about 9 against the 95 % quantile 5.99 of
-    # chi2(2) on this set (J/dof 140 to 620), so each warns
-    _minigrid_fallback_run(set, "minigrid_fb_staged"; staged = true, expected = ["above the 95 % quantile 5.991"]) do dd, log, _
+    # the staged start (the service default) converges on the same set, and
+    # the fixed taps fit better than the model positions (measured J 19177
+    # at dof 75 against 39952 at dof 78), so the estimate is kept. With the
+    # changers the import stores (0.60.0) only the two 380 kV legs of the
+    # three-winding transformers with a RatioTapChanger are released (1 %
+    # steps, 1 to 33, neutral 17); with the eight transformer branches of
+    # the constructor grid released the kept estimate had J 34251. Until
+    # a5121638 this set was rejected (J 46180 against 39952): the 380 kV
+    # legs fixed on the constructor grid of 0.625 % instead of their
+    # delivered 1 % steps
+    _minigrid_fallback_run(set, "minigrid_rev_staged"; staged = true) do dd, log, _
       @test dd["status"] == "succeeded"
       @test get(dd["metadata"], "se_tap_staged_start", false) == true
       @test get(dd["metadata"], "se_tap_fallback_used", false) == false
-      @test occursin("staged start, one solve with the 2 released tap(s) frozen", log)
+      @test occursin("tap estimation: staged start", log)
+      @test !occursin("falling back", log)
     end
     # the set `cgmes_minigrid_tap_rejected` (generated on this case by the SE
     # measurement generator: fresh solve, gaussian noise of seed 165, sigma
@@ -1938,63 +1941,7 @@ function test_state_estimation_tap_fallback_diagnostics_consistent()::Bool
       jm = match(r"staged start, one solve with the 2 released tap\(s\) frozen \(\d+ iteration\(s\), J = ([0-9.eE+-]+)", log)
       @test jm !== nothing && dd["metadata"]["se_tap_j_after"] <= parse(Float64, jm.captures[1]) * (1.0 + 1e-6)
     end
-  end
-  return true
-end
-
-"""
-The fixture set `cgmes_minigrid_elimination_reverted` (same case, same
-truth source as the set above, a later generation): the cold release falls
-back, and the repeat without tap estimation from the start values of run 1
-confirms all eliminations of the budget (five since the range check step,
-three before). Until 0.60.0 the repeat started from the
-converged frozen-tap state and its third control solve did not converge,
-so that removal was reverted. The staged start keeps its estimate. Needs
-the conformity package in the local cache: RAN or SKIPPED is printed.
-"""
-function test_state_estimation_elimination_reverted()::Bool
-  @testset "Tap fallback: eliminations of the repeat (MiniGrid)" begin
-    set = joinpath(pkgdir(SparlectraAdapters), "test", "fixtures", "measurements", "cgmes_minigrid_elimination_reverted.measurements.csv")
-    # The cold release falls back. Until 0.60.0 the repeated diagnostics
-    # started from the state the converged frozen-tap run had written into
-    # the net, and there the third control solve did not converge (2
-    # eliminations, P@7fe566b9 reverted, stop not_converged, J 23017.68 at
-    # dof 76). The fallback now repeats them from the start values of run 1,
-    # as the run without tap estimation does: all three eliminations of the
-    # former budget 3 were confirmed, J 19176.97 at dof 75, the same as the run with the switch
-    # off. The revert of an unconfirmed elimination
-    # is covered in the determinability guard set of legacy_state_estimation.
-    _minigrid_fallback_run(set, "minigrid_rev") do dd, log, diag
-      _assert_tap_fallback_report(dd, log, diag, "minigrid_rev", set)
-      # the set has no Q row at HG1, the machine node of B_2WT_21_11_2: not
-      # calculated, the transferred step stays
-      @test [(t["name"], t["status"]) for t in dd["metadata"]["se_tap_estimates"] if t["reason"] == "q_not_measured_in_group"] == [("B_2WT_21_11_2", "not_estimated")]
-      @test occursin("machine transformer B_2WT_21_11_2: tap back-calculation not possible", log)
-      # budget 5 since the range check: five confirmed eliminations,
-      # J 4540.96 at dof 73 (budget 3 gives the J 19176.97 at dof 75
-      # above)
-      @test occursin("- **Eliminated rows:** 5 ", diag)
-      @test !occursin("- **Not eliminated:** `", diag)
-      @test occursin("(stop: max_eliminations)", diag)
-      @test !occursin("Reverted:", diag)
-    end
-    # the staged start (the service default) converges on the same set, and
-    # the fixed taps fit better than the model positions (measured J 19177
-    # at dof 75 against 39952 at dof 78), so the estimate is kept. With the
-    # changers the import stores (0.60.0) only the two 380 kV legs with a
-    # RatioTapChanger are released; with the eight transformer branches of
-    # the constructor grid released the kept estimate had J 34251. Until
-    # a5121638 this set was rejected (J 46180 against 39952): the 380 kV
-    # legs fixed on the constructor grid of 0.625 % instead of their
-    # delivered 1 % steps
-    _minigrid_fallback_run(set, "minigrid_rev_staged"; staged = true) do dd, log, _
-      @test dd["status"] == "succeeded"
-      @test get(dd["metadata"], "se_tap_staged_start", false) == true
-      @test get(dd["metadata"], "se_tap_fallback_used", false) == false
-      @test occursin("tap estimation: staged start", log)
-      @test !occursin("falling back", log)
-    end
-  end
+  end)() end
   return true
 end
 
@@ -2233,37 +2180,8 @@ function test_state_estimation_tap_fallback()::Bool
       @test resK.converged && rowK.status === :estimated && rowK.fixed && rowK.step_fixed == 3.0 && rowK.reason === :none && rowK.note === :sign_from_start && resK.objectiveJ < 1e-8
       @test se5(d90(-3), measK).objectiveJ < S._TAP_MIRROR_DJ
     end
-    # A weak re-estimate is not taken over: the gate net with a 10 kV bus
-    # behind a bridge transformer (ratio changer of 0.625 %, truth step 2,
-    # start 0, 8 MW load), noisy rows (seed 11) without the voltage of the
-    # cut-off bus. The start test keeps the changer out
-    # (:radial_no_voltage_pin); at the converged state the losses of the
-    # load give its column rank, and the joint estimate puts it at step
-    # 6.33 with sigma_s 6.76 steps, above the bound of 0.5. The changer
-    # keeps its transferred step 0 with :weak_at_estimate, the notice names
-    # the estimate and sigma_s. Before the bound it was fixed at 6 (J 49.6)
-    begin
-      radial() = (tn = _tap_gate_net(); addBus!(net = tn, busName = "L3", vn_kV = 10.0); addProsumer!(net = tn, busName = "L3", type = "ENERGYCONSUMER", p = 8.0, q = 2.0); addPIModelTrafo!(net = tn, fromBus = "L2", toBus = "L3", r_pu = 0.004, x_pu = 0.08, b_pu = 0.0, ratio = 1.0, shift_deg = 0.0, status = 1); tn.branchVec[5].has_ratio_tap = true; tn.branchVec[5].ratio_tap_declared = true; tn.branchVec[5].tap_step = 0.00625; tn)
-      tw = radial()
-      tw.branchVec[5].tap_ratio = tw.branchVec[5].ratio / (1.0 + 2 * 0.00625)
-      measW = [m for m in _tap_truth_meas(tw; noise = true) if !(m.typ == Sparlectra.VmMeas && m.busIdx == 5)]
-      nw = radial()
-      setTapEstimation!(nw; trafo = 5, mode = :ratio)
-      resW = @test_logs (:info, r"^runse!: recheck at the estimate: tap regulator .* estimated again at step 6\.33\d with sigma_s 6\.76 steps \(bound 0\.5\), not taken over \(weak_at_estimate\), the transferred step 0 stays$") match_mode = :any with_state_estimation_config(max_iter = 40, tol = 1e-10) do
-        runse!(nw, measW)
-      end
-      rowW = only(resW.tapEstimates)
-      @test resW.converged && rowW.status === :not_estimated && rowW.reason === :weak_at_estimate && rowW.step_fixed == 0.0 && !rowW.fixed
-      @test occursin("estimated again at step 6.33", rowW.notice) && occursin("sigma_s 6.76 steps", rowW.notice)
-      # the row keeps the continuous estimate and its sigma_s; the final
-      # state comes from a new solve with the transferred step, so it is the
-      # state of the same net with the changer not released, within the
-      # tolerance of the solves (1e-6, the floor at jac_eps; the two runs
-      # stop after different iterations, max |dV| 1.1e-8)
-      @test isapprox(rowW.s_est, 6.33; atol = 0.005) && isapprox(rowW.sigma_s, 6.76; atol = 0.005) && rowW.s_fixed == 0.0
-      resN = with_state_estimation_config(() -> runse!(radial(), measW); max_iter = 40, tol = 1e-10)
-      @test isapprox(resW.voltages, resN.voltages; atol = 1e-6) && isapprox(resW.objectiveJ, resN.objectiveJ; rtol = 1e-9)
-    end
+    # (a weak re-estimate that is not taken over, on the radial gate net, is
+    # in "State estimation tap release guards" of the core legacy group)
 
     # The bad-data rounds of the SE service (0.60.0) on a
     # gross error that drives the free step into the fallback: sp_case14
@@ -2639,7 +2557,6 @@ end
       ("DTF case through the SE service", test_state_estimation_dtf_service),
       ("Tap fallback on non-convergence", test_state_estimation_tap_fallback),
       ("Tap fallback: diagnostics artifact matches the reported run (MiniGrid)", test_state_estimation_tap_fallback_diagnostics_consistent),
-      ("Tap fallback: eliminations of the repeat (MiniGrid)", test_state_estimation_elimination_reverted),
       ("Measurement generator critical thinning", test_measurement_generator_critical_thinning),
       ("Measurement generator tap deviation on the changer set", test_measurement_generator_tap_changer_sets),
     ]

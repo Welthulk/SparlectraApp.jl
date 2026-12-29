@@ -177,12 +177,9 @@ function test_state_estimation_tap_determinability()::Bool
     @test t.status === :not_estimated && t.reason === :symmetric_start && occursin("pure angle regulator", t.notice) && !occursin("downstream voltage", t.notice)
 
     # c) a Delta-u changer at psi 90 on the radial edge: at its start 0 the
-    # magnitude does not move (symmetric start, frozen); from step 2 the
-    # start test releases it, the estimate is the truth 3, and the recheck
-    # at the estimate (0.60.0) withdraws it: |t| at the mirror
-    # step -3 is the same and no angle row tells the two apart
-    # (:mirror_step_fits), the transferred step 2 stays. Before the recheck it
-    # was fixed at 3 with note :sign_from_start
+    # magnitude does not move (symmetric start, frozen). The start at step
+    # 2, withdrawn by the recheck at the estimate (:mirror_step_fits), is
+    # in "State estimation tap fallback" of the state_estimation group
     du90(n) = (tn = _tap_radial_net(); applyTapNameplate!(tn.branchVec[5]; phase_du_step = 0.01, phase_min_step = -10.0, phase_max_step = 10.0, phase_current_step = Float64(n), psi_deg = 90.0); tn)
     meas = _tap_truth_meas(du90(3))
     net = du90(0)
@@ -197,11 +194,6 @@ function test_state_estimation_tap_determinability()::Bool
     setTapEstimation!(net; trafo = 5, mode = :pst)
     t = only(_tap_se_run(net, blind).tapEstimates)
     @test t.reason === :not_observable && t.note === :none && occursin("do not see", t.notice) && !occursin("sign of its step", t.notice)
-    net = du90(2)
-    setTapEstimation!(net; trafo = 5, mode = :pst)
-    res = _tap_se_run(net, meas)
-    row = only(res.tapEstimates)
-    @test res.converged && row.status === :not_estimated && row.reason === :mirror_step_fits && row.step_fixed == 2 && abs(row.s_est - 3.0) < 1e-6
 
     # d) the same changer at psi 60 starts with a moving magnitude: released
     # and exact without any angle measurement
@@ -468,27 +460,20 @@ function test_state_estimation_tap_determinability()::Bool
     res = _tap_se_run(net, meas)
     row = only(res.tapEstimates)
     @test res.converged && !row.fixed && row.reason === :mirror_step_fits && row.step_fixed == 2 && round(row.s_est) == 4 && occursin("at the mirror step -4", row.notice)
-    # noise, the generator's default sigmas, seed 5: the data put the best
-    # |t| below the turning point, the step state moves half the way to it,
-    # then onto it once the remaining magnitude effect is below the FD
-    # tolerance (_tap_keep_side_pins!): converged in 6 iterations, s 0,
-    # the vertex, withdrawn by the recheck. Before the side rule: no
-    # convergence in 40 iterations, the state jumped between -3 and 2
-    meas = _tap_truth_meas(du90(0); noise = true, rng = Random.MersenneTwister(5))
-    net = du90(2)
-    setTapEstimation!(net; trafo = 5, mode = :pst)
-    res = _tap_se_run(net, meas)
-    row = only(res.tapEstimates)
-    @test res.converged && !row.fixed && row.reason === :not_observable_at_estimate && row.step_fixed == 2 && abs(row.s_est) < 1e-9
-    @test res.tapFixation.iterations_estimation <= 10
-    # seeds 1 to 12: every run converges and stays on the side of the start
+    # noise, the generator's default sigmas, seeds 1 to 12: every run
+    # converges and stays on the side of the start
     # (s >= 0) with J at most that of the run without the release. Before
     # the side rule seeds 2, 5, 7 and 9 did not converge and seeds 3 and 8
     # ended at s -2.69 and -1.85. Three seeds end above the band end 10
     # (s 10.55, 12.23, 12.52); each such run logs exactly one
     # out-of-band warning naming the mirror step, the others none. Every run
     # is withdrawn by the recheck at the estimate (seeds 2, 5, 7 and 9 at the
-    # vertex 0, the others by the mirror step)
+    # vertex 0, the others by the mirror step).
+    # Seed 5: the data put the best |t| below the turning point, the step
+    # state moves half the way to it, then onto it once the remaining
+    # magnitude effect is below the FD tolerance (_tap_keep_side_pins!):
+    # converged in 6 iterations, s 0, the vertex. Before the side rule: no
+    # convergence in 40 iterations, the state jumped between -3 and 2
     for seed in 1:12
       meas = _tap_truth_meas(du90(0); noise = true, rng = Random.MersenneTwister(seed))
       net = du90(2)
@@ -500,6 +485,9 @@ function test_state_estimation_tap_determinability()::Bool
       @test res.converged && !row.fixed && row.reason in (:mirror_step_fits, :not_observable_at_estimate) && row.step_fixed == 2 && row.s_est >= -1e-9 && res.tapFixation.j_before <= ref.objectiveJ + 1e-6
       @test [r.message for r in oorLog.logs] == (row.out_of_range ? [string("runse!: ", S._tap_out_of_range_line(row))] : String[])
       @test !row.out_of_range || occursin("lies outside the band -10 to 10, |t| has the same value at the mirror step", row.notice)
+      seed == 5 || continue
+      @test row.reason === :not_observable_at_estimate && abs(row.s_est) < 1e-9
+      @test res.tapFixation.iterations_estimation <= 10
     end
 
     # h) mesh edges only relative to a frozen phase regulator, on the

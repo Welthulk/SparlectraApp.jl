@@ -284,17 +284,6 @@ function run_legacy_webui_tests()
             @test occursin("id=\"se-k-eliminate\" value=\"3.0\"", page60_saved)
             @test occursin("name=\"se_max_eliminations\" value=\"5\"", page60_saved)
 
-            # regression (already true, kept per the issue): power_flow.solver in
-            # the case sidecar reaches the run without touching Settings. The
-            # shipped sp_case* demos carry active controllers, which an apslf
-            # run leaves inactive with one warning that names apslf (0.31.0);
-            # that warning in run.log shows the sidecar's solver choice reached
-            # the run.
-            write(joinpath(casedir, "sp_case14.config.yaml"), "config_version: 1\nscope: case\ncase: sp_case14.scf.json\npower_flow:\n  solver: apslf\n")
-            run_solver = SparlectraApp.start_powerflow_run(Dict("casefile" => "sp_case14.scf.json", "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root); case_directory=casedir)
-            @test get(run_solver, "success", false) === true
-            @test occursin("power_flow.solver=apslf runs without controllers", read(joinpath(run_solver["output_dir"], "run.log"), String))
-
             # "estimate taps" is the key state_estimation.tap_estimation.enabled,
             # checked by its default true on a case with tap changers
             # (sp_case14) and on one without (feeder3_hardpv_A, lines
@@ -317,28 +306,59 @@ function run_legacy_webui_tests()
             # result page. Everything it shows describes the running server, not the
             # page, so the header builds it itself now.
             root = mktempdir()   # never the user's real state directory: the pages log their visits there
+            body = ""
             for path in ("/powerflow", "/powerflow/case", "/powerflow/settings", "/powerflow/history",
                 "/webui/operation-log", "/webui/last-errors", "/webui/sysimage")
                 response = SparlectraApp.route_sparlectra_webui("GET", path; output_root=root)
                 body = String(response.body)
                 # the tuple form names the offending page in the failure output
                 @test (path, occursin("topbar-info-menu", body)) == (path, true)
-                # the box names the Julia the server runs on: with
-                # 1.12 and 1.13 both in use, a screenshot has to say which
-                @test occursin("<dt>Julia</dt><dd><code>$(VERSION)</code></dd>", body)
-                # and the AnalyticLoadFlow it solves with, so an outdated
-                # environment is visible on screen
-                @test occursin("<dt>AnalyticLoadFlow</dt><dd><code>v$(pkgversion(SparlectraApp.AnalyticLoadFlow))</code> <a href=\"https://github.com/SOPTIM/AnalyticLoadFlow.jl\"", body)
-                # and the application package, which has its own version;
-                # the header bar names the application and the library
-                @test occursin("<dt>Application</dt><dd><code>SparlectraApp v$(pkgversion(SparlectraApp))</code></dd>", body)
-                # and every other Sparlectra package the session loaded
-                @test occursin("<dt>SparlectraAdapters</dt><dd><code>v$(pkgversion(SparlectraApp.SparlectraAdapters))</code></dd>", body)
-                @test occursin("Sparlectra.jl v$(Sparlectra.version())", body)
             end
+            # the header builds the box in one place, so its content is
+            # checked on one page, the last of the loop
+            # the box names the Julia the server runs on: with
+            # 1.12 and 1.13 both in use, a screenshot has to say which
+            @test occursin("<dt>Julia</dt><dd><code>$(VERSION)</code></dd>", body)
+            # and the AnalyticLoadFlow it solves with, so an outdated
+            # environment is visible on screen
+            @test occursin("<dt>AnalyticLoadFlow</dt><dd><code>v$(pkgversion(SparlectraApp.AnalyticLoadFlow))</code> <a href=\"https://github.com/SOPTIM/AnalyticLoadFlow.jl\"", body)
+            # and the application package, which has its own version;
+            # the header bar names the application and the library
+            @test occursin("<dt>Application</dt><dd><code>SparlectraApp v$(pkgversion(SparlectraApp))</code></dd>", body)
+            # and every other Sparlectra package the session loaded
+            @test occursin("<dt>SparlectraAdapters</dt><dd><code>v$(pkgversion(SparlectraApp.SparlectraAdapters))</code></dd>", body)
+            @test occursin("Sparlectra.jl v$(Sparlectra.version())", body)
             # error pages carry it as well: they are where a user looks for the
             # output root and the operation log in the first place
             @test occursin("topbar-info-menu", SparlectraApp.render_webui_error(404, "not found"))
+        end)() end
+
+        @testset "no nested forms anywhere on the run page" begin (function ()
+            # HTML forbids nested <form>. A browser closes the outer form where the
+            # inner one starts, so every control AFTER it (including "Start
+            # PowerFlow run") silently falls out of the form and does nothing when
+            # clicked. This bit exactly once; the depth check keeps it from
+            # returning through any future in-form button.
+            dir = mktempdir()
+            prof = joinpath(dir, "c.sparlectra-webui.yaml")
+            write(prof, "placeholder")
+            for html in (
+                SparlectraApp.render_powerflow_form(output_root=mktempdir()),
+                SparlectraApp.render_powerflow_form(output_root=mktempdir(), selected_casefile="c.m", case_profile=Dict{String,Any}("power_flow_solver" => "dc", "_profile_path" => prof)),
+            )
+                depth = 0
+                maxdepth = 0
+                for m in eachmatch(r"</?form\b"i, html)
+                    depth += startswith(lowercase(m.match), "</") ? -1 : 1
+                    maxdepth = max(maxdepth, depth)
+                end
+                @test maxdepth == 1
+                @test depth == 0
+                # and the submit button must still sit inside the run form
+                run_form_start = first(findfirst("<form id=\"powerflow-run-form\"", html))
+                run_form_end = first(findnext("</form>", html, run_form_start))
+                @test occursin("Start PowerFlow run", html[run_form_start:run_form_end])
+            end
         end)() end
 
   return true

@@ -113,6 +113,31 @@ _webui_csv_num(s::AbstractString) = (v = tryparse(Float64, s); v === nothing ? N
 
 _webui_fmt(x::Real, d::Int) = isnan(x) ? "-" : Printf.format(Printf.Format("%.$(d)f"), x)
 
+# The voltages and branch flows of the run in `output_dir` put into `net`. The
+# net is read from the case file, which can hold no solution, and a renderer
+# takes the values it colours from the net. Without result files the net stays
+# as it is.
+function _webui_put_run_values!(net::Net, output_dir::AbstractString)::Net
+  value(r, k) = (v = _webui_csv_num(get(r, k, "")); isnan(v) ? nothing : v)
+  names = Dict(nd.comp.cName => i for (i, nd) in enumerate(net.nodeVec))
+  # a power flow names the bus by its number, a state estimation by its name
+  for (file, bus) in (("bus_voltages_complex.csv", s -> tryparse(Int, s)), ("se_state.csv", s -> get(names, s, nothing)))
+    for r in _webui_read_result_csv(joinpath(output_dir, file))
+      b = bus(get(r, "bus", ""))
+      (b === nothing || !checkbounds(Bool, net.nodeVec, b)) && continue
+      net.nodeVec[b]._vm_pu = value(r, "vm_pu")
+      net.nodeVec[b]._va_deg = value(r, "va_deg")
+    end
+  end
+  for r in _webui_read_result_csv(joinpath(output_dir, "branch_flows.csv"))
+    k = tryparse(Int, get(r, "branch_index", ""))
+    (k === nothing || !checkbounds(Bool, net.branchVec, k)) && continue
+    net.branchVec[k].fBranchFlow = Sparlectra.BranchFlow(nothing, nothing, value(r, "p_from_MW"), value(r, "q_from_MVar"))
+    net.branchVec[k].tBranchFlow = Sparlectra.BranchFlow(nothing, nothing, value(r, "p_to_MW"), value(r, "q_to_MVar"))
+  end
+  return net
+end
+
 # a bus whose voltage a unit holds: PV or slack
 _webui_regulated_bus(nd::Node)::Bool = getNodeType(nd) in (Sparlectra.PV, Sparlectra.Slack)
 
@@ -567,6 +592,8 @@ _webui_json(::Nothing)::String = "null"
 _webui_json(x::AbstractFloat)::String = isfinite(x) ? string(x) : "null"
 _webui_json(v::AbstractVector)::String = string("[", join((_webui_json(x) for x in v), ","), "]")
 _webui_json(d::AbstractDict)::String = string("{", join((string(_webui_json(string(k)), ":", _webui_json(v)) for (k, v) in d), ","), "}")
+# the answer to a request of a page script
+_webui_json_response(d::AbstractDict; status::Integer = 200) = SparlectraWebUIResponse(status, _webui_json(d); content_type = "application/json; charset=utf-8")
 
 """
     render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer, operate_action) -> String
@@ -599,7 +626,7 @@ function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int 
   svg = Base.invokelatest(renderer, net; diagram = diagram, width = 1600)
   note = has_run ? "Click an element for its set values and the results of the run." : "Click an element for its set values. Results appear after a run (Line diagram button on the run result page)."
   isempty(operate_action) || (note *= " Set switches, taps, loads, infeeds, limits and branch parameters in their boxes; Recompute calculates all changes together.")
-  changes = isempty(operate_action) ? "" : string("<form id=\"ld-changes\" method=\"post\" action=\"", esc(operate_action), "\" hidden><input type=\"hidden\" name=\"changes\"><button type=\"submit\" id=\"ld-recompute\">Recompute</button><button type=\"button\" id=\"ld-discard\">Discard all</button><span id=\"ld-list\"></span></form>")
+  changes = isempty(operate_action) ? "" : string("<form id=\"ld-changes\" method=\"post\" action=\"", esc(operate_action), "\" hidden><input type=\"hidden\" name=\"changes\"><button type=\"submit\" id=\"ld-recompute\">Recompute</button><button type=\"button\" id=\"ld-discard\">Discard all</button><span id=\"ld-state\"></span><span id=\"ld-list\"></span></form>")
   return string("""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Line diagram: """, esc(title), """</title>
 <style>
 body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; font-size: 14px; }
@@ -613,6 +640,9 @@ body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; 
 #ld-changes button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; padding: 3px 10px; font: 13px sans-serif; cursor: pointer; }
 #ld-changes #ld-recompute { background: #1a7f37; font-weight: bold; }
 #ld-changes button:hover { border-color: #ffd33d; }
+#ld-changes.ld-busy button { pointer-events: none; opacity: 0.5; }
+#ld-state { color: #ffd33d; }
+#ld-state a { color: #58a6ff; }
 #ld-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 5.5em; overflow-y: auto; }
 #ld-list button { border-color: #ff7b00; font: 12px monospace; padding: 2px 6px; }
 #ld-svg svg { width: 100%; height: auto; display: block; }
@@ -858,7 +888,9 @@ function openBox(key, el) {
   mark(el, true);
 }
 document.getElementById('ld-svg').addEventListener('click', function (ev) {
-  let el = ev.target.closest('[data-kind],[data-link]');
+  // the wide pointer target of a thin element stands for the element after it
+  const hit = ev.target.classList.contains('sld-hit') ? ev.target.nextElementSibling : ev.target;
+  let el = hit && hit.closest('[data-kind],[data-link]');
   // the line of a coupler stands for its switch
   const link = el && el.getAttribute('data-link');
   if (link) { el = Array.from(document.querySelectorAll('#ld-svg [data-index="' + link + '"]')).find(function (e) { return e.getAttribute('data-kind') === 'switch'; }); }
@@ -868,8 +900,54 @@ document.getElementById('ld-svg').addEventListener('click', function (ev) {
   openBox(mrid ? 'switch:' + mrid : el.getAttribute('data-kind') + ':' + el.getAttribute('data-index'), el);
 });
 if (OPERATE_URL) {
+  const form = document.getElementById('ld-changes');
+  const state = document.getElementById('ld-state');
   document.getElementById('ld-discard').addEventListener('click', function () { CHANGES.clear(); showChanges(); });
+  // Recompute stays on the diagram: the run starts in the background, and
+  // when it has finished the diagram of the new run takes the place of this
+  // one, with the same zoom, mode, scroll position and boxes. A run that
+  // fails leaves this diagram and its changes as they are.
+  function ended(text, run) {
+    form.classList.remove('ld-busy');
+    state.replaceChildren(document.createTextNode(text + ' '));
+    if (run) {
+      const a = cell('a', 'Open the run');
+      a.href = run;
+      state.appendChild(a);
+    }
+  }
+  function wait(job) {
+    fetch(job.state, {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
+      if (s.active) { setTimeout(function () { wait(job); }, 400); return; }
+      if (!s.success) { ended(s.message || 'The run ended as ' + s.status + '.', job.result); return; }
+      const svg = document.querySelector('#ld-svg svg');
+      const vb = svg.viewBox.baseVal;
+      const mode = svg.classList.contains('sld-hv') ? 'heat=v&' : svg.classList.contains('sld-hl') ? 'heat=l&' : '';
+      sessionStorage.removeItem('changes ' + OPERATE_URL);
+      sessionStorage.setItem('ld-view', JSON.stringify({path: job.diagram, x: window.scrollX, y: window.scrollY, boxes: shown.map(function (b) { return [b.key, b.el.getAttribute('data-mrid')]; })}));
+      location.replace(job.diagram + location.search + '#' + mode + 'zoom=' + (svg.width.baseVal.value / vb.width).toFixed(4) + '@' + (vb.x + vb.width / 2).toFixed(1) + ',' + (vb.y + vb.height / 2).toFixed(1));
+    }).catch(function () { ended('The Web UI does not answer.', job.result); });
+  }
+  form.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    form.classList.add('ld-busy');
+    state.textContent = 'computing ...';
+    fetch(OPERATE_URL, {method: 'POST', body: new URLSearchParams({changes: form.elements.changes.value})}).then(function (r) { return r.json(); }).then(function (job) {
+      if (job.state) { wait(job); } else { ended(job.message || 'The run did not start.'); }
+    }).catch(function () { ended('The Web UI does not answer.'); });
+  });
   showChanges();
+}
+// after Recompute: the boxes that were open and the scroll position
+const view = JSON.parse(sessionStorage.getItem('ld-view') || 'null');
+if (view && view.path === location.pathname) {
+  sessionStorage.removeItem('ld-view');
+  const drawn = Array.from(document.querySelectorAll('#ld-svg [data-kind]'));
+  view.boxes.forEach(function (b) {
+    const el = drawn.find(function (e) { return b[1] ? e.getAttribute('data-mrid') === b[1] : e.getAttribute('data-kind') + ':' + e.getAttribute('data-index') === b[0]; });
+    if (el) { openBox(b[0], el); }
+  });
+  window.scrollTo(view.x, view.y);
 }
 </script></body></html>""")
 end
@@ -919,6 +997,8 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
   diagram = something(tryparse(Int, String(get(query, "diagram", "1"))), 1)
   1 <= diagram <= length(net.layout.diagrams) || (diagram = 1)
   boxes = _webui_diagram_boxes(net, output_dir; tap_positions = taps, setpoints, parameters)
+  # after the boxes, which take the set values from the net of the case
+  isempty(output_dir) || _webui_put_run_values!(net, output_dir)
   operate_action = (!isempty(run_id) && finished) ? "/powerflow/result/$(_webui_urlencode(run_id))/operate" : ""
   return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer, operate_action))
 end
@@ -954,22 +1034,26 @@ its controller acts again), `unit:<name>.p=<MW>`, `.q=<Mvar>`, `.vm=<pu>`,
 settings and the switch and tap positions it ran with plus these
 (`cgmes_import.switch_positions` of a CGMES delivery, `model.switch_positions`
 of a case file, `model.tap_positions`, `model.unit_setpoints`,
-`model.branch_parameters`), and the answer redirects to the result
-page of the new run. Refused while a run is active and when one of the changes
-cannot be read; the run itself refuses a name the case does not have.
+`model.branch_parameters`). The page asks from its script and stays open, so
+the answer is JSON: the addresses of the new run (`result`), of its state
+(`state`, see `handle_powerflow_run_state`) and of its line diagram
+(`diagram`), or a `message` with the status of the refusal. Refused while a
+run is active and when one of the changes cannot be read; the run itself
+refuses a name the case does not have.
 """
 function handle_line_diagram_operate(run_id::AbstractString, form::AbstractDict; output_root::AbstractString, application_root::AbstractString = _webui_application_root(), case_directory = nothing, runner = start_powerflow_run, operation_log::AbstractString = output_root)::SparlectraWebUIResponse
   run_id = basename(String(run_id))
-  _safe_powerflow_run_id(run_id) || return _webui_html(render_webui_error(400, "Unsafe run id."); status = 400)
+  refuse(status, message) = _webui_json_response(Dict("message" => message); status)
+  _safe_powerflow_run_id(run_id) || return refuse(400, "Unsafe run id.")
   lines = String[strip(l) for l in split(String(something(_webui_form_value(form, "changes", ""), "")), '\n') if !isempty(strip(l))]
   changes = _webui_parse_operation.(lines)
   bad = findfirst(isnothing, changes)
-  isempty(lines) && return _webui_html(render_webui_error(400, "No change to compute."); status = 400)
-  bad === nothing || return _webui_html(render_webui_error(400, "Not a switch position, tap step or setpoint: $(lines[bad])"); status = 400)
+  isempty(lines) && return refuse(400, "No change to compute.")
+  bad === nothing || return refuse(400, "Not a switch position, tap step or setpoint: $(lines[bad])")
   result = get_powerflow_result(run_id)
   outdir = String(something(get(result, "output_dir", nothing), ""))
-  isdir(outdir) || return _webui_html(render_webui_error(404, "The folder of run $(run_id) is not available any more."); status = 404)
-  _webui_active_job(; states = _POWERFLOW_WEBUI_BLOCKING_STATES) === nothing || return _webui_html(render_webui_error(409, "A run is active; recompute when it has finished. The changes stay on the line diagram."); status = 409)
+  isdir(outdir) || return refuse(404, "The folder of run $(run_id) is not available any more.")
+  _webui_active_job(; states = _POWERFLOW_WEBUI_BLOCKING_STATES) === nothing || return refuse(409, "A run is active; recompute when it has finished. The changes stay on the line diagram.")
   case_path = String(something(get(result, "resolved_casefile", nothing), get(result, "casefile", nothing), ""))
   switches, taps, setpoints, parameters = _webui_run_switch_positions(outdir, case_path), _webui_run_tap_positions(outdir), _webui_run_unit_setpoints(outdir), _webui_run_branch_parameters(outdir)
   for (kind, name, value) in changes
@@ -991,7 +1075,23 @@ function handle_line_diagram_operate(run_id::AbstractString, form::AbstractDict;
   started = handle_powerflow_run(rerun; default_output_root = output_root, application_root, case_directory, runner, operation_log)
   record_webui_operation!(operation_log, "line_diagram_operate"; route = "/powerflow/result/$(run_id)/operate", method = "POST", user_action = true, run_id = run_id, detail = join(lines, "; "), new_run_id = get(started, "run_id", nothing), message = get(started, "message", nothing))
   if haskey(started, "run_id") && !haskey(started, "reason")
-    return _webui_redirect("/powerflow/result/$(_webui_urlencode(started["run_id"]))")
+    target = "/powerflow/result/$(_webui_urlencode(started["run_id"]))"
+    return _webui_json_response(Dict("result" => target, "state" => target * "/state", "diagram" => target * "/line-diagram"))
   end
-  return _webui_html(render_powerflow_result(started); status = 400)
+  return refuse(400, string(something(get(started, "message", nothing), "The run did not start.")))
+end
+
+"""
+    handle_powerflow_run_state(run_id) -> SparlectraWebUIResponse
+
+GET /powerflow/result/<run_id>/state, the state of a run as JSON for a page
+that waits for it (the line diagram after Recompute): `status`, `active`
+while the run is queued, computing or stopping, `success` once it has
+finished with a result, and its `message`.
+"""
+function handle_powerflow_run_state(run_id::AbstractString)::SparlectraWebUIResponse
+  job = get_webui_powerflow_job(basename(String(run_id)))
+  text(key) = (v = get(job, key, nothing); (v === nothing || v === missing) ? "" : String(strip(string(v))))
+  status = lowercase(text("status"))
+  return _webui_json_response(Dict("status" => status, "active" => status in _WEBUI_ACTIVE_RUN_STATUSES, "success" => get(job, "success", false) === true, "message" => text("message")))
 end

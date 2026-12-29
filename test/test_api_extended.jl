@@ -134,16 +134,10 @@ function run_api_extended_tests()
       exponent_rows = [(id = "1E5", small = 1.23e-5, large = 1.23e5)]
       exponent_de_path = joinpath(tmpdir, "writer_exponent_de.csv")
       Sparlectra._write_namedtuple_csv(exponent_de_path, exponent_rows, propertynames(only(exponent_rows)); delimiter = ';', format = "excel_de")
-      exponent_de = read(exponent_de_path, String)
-      @test exponent_de == "id;small;large\n1E5;0,0000123;123.000\n"
-      @test !occursin("1,23e", lowercase(exponent_de))
-      @test !occursin("=", exponent_de)
+      @test read(exponent_de_path, String) == "id;small;large\n1E5;0,0000123;123.000\n"
       exponent_us_path = joinpath(tmpdir, "writer_exponent_us.csv")
       Sparlectra._write_namedtuple_csv(exponent_us_path, exponent_rows, propertynames(only(exponent_rows)); format = "excel_us")
-      exponent_us = read(exponent_us_path, String)
-      @test exponent_us == "id,small,large\n1E5,0.0000123,\"123,000\"\n"
-      @test !occursin("1.23e", lowercase(exponent_us))
-      @test !occursin("=", exponent_us)
+      @test read(exponent_us_path, String) == "id,small,large\n1E5,0.0000123,\"123,000\"\n"
       exponent_technical_path = joinpath(tmpdir, "writer_exponent_technical.csv")
       Sparlectra._write_namedtuple_csv(exponent_technical_path, exponent_rows, propertynames(only(exponent_rows)); format = "technical")
       @test read(exponent_technical_path, String) == "id,small,large\n1E5,1.23e-05,123000\n"
@@ -616,8 +610,6 @@ power_flow:
       @test direct_artifacts == ["bus_voltages_complex.csv", "branch_flows.csv"]
       @test replace(read(joinpath(direct_csv_dir, "bus_voltages_complex.csv"), String), "\r\n" => "\n") == replace(bus_csv, "\r\n" => "\n")
       @test replace(read(joinpath(direct_csv_dir, "branch_flows.csv"), String), "\r\n" => "\n") == replace(branch_csv, "\r\n" => "\n")
-      @test split(first(eachline(joinpath(direct_csv_dir, "bus_voltages_complex.csv"))), ';') == bus_header
-      @test split(first(eachline(joinpath(direct_csv_dir, "branch_flows.csv"))), ';') == branch_header
       @test direct_timing[:exporter] === :direct
       @test direct_timing[:write_mode] === :streaming
       @test direct_timing[:bus_rows] == length(result.raw_result.net.nodeVec)
@@ -680,12 +672,11 @@ power_flow:
       # whenever the run has a network, not only when `detailed_result_csv`
       # is enabled - it is no longer possible to pass an invalid value and
       # have it silently ignored.
-      invalid_csv_format_disabled = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "invalid_csv_format_disabled"), config_overrides = Dict("benchmark.enabled" => false), detailed_result_csv = false, detailed_result_csv_format = "unknown")
-      @test !invalid_csv_format_disabled.success
-      @test invalid_csv_format_disabled.reason == "invalid_detailed_result_csv_format"
-      invalid_csv_format = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "invalid_csv_format"), config_overrides = Dict("benchmark.enabled" => false), detailed_result_csv = true, detailed_result_csv_format = "unknown")
-      @test !invalid_csv_format.success
-      @test invalid_csv_format.reason == "invalid_detailed_result_csv_format"
+      for detailed in (false, true)
+        invalid_csv_format = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "invalid_csv_format_$(detailed)"), config_overrides = Dict("benchmark.enabled" => false), detailed_result_csv = detailed, detailed_result_csv_format = "unknown")
+        @test !invalid_csv_format.success
+        @test invalid_csv_format.reason == "invalid_detailed_result_csv_format"
+      end
       classic_log = read(joinpath(classic_dir, "run.log"), String)
       full_log = read(joinpath(full_dir, "run.log"), String)
       @test !occursin("Full run details", classic_log)
@@ -910,10 +901,9 @@ power_flow:
         cp(casefile, sidecar_case)
         write(joinpath(sidecar_dir, "case_api.config.yaml"), "config_version: 1\nscope: case\ncase: case_api.m\npower_flow:\n  max_iter: 80\n  rescue: true\n")
         sidecar_check = run_fixed_reference_self_check(casefile = sidecar_case, config_file = template, output_dir = joinpath(tmpdir, "self_check_sidecar"))
-        plain_check = run_fixed_reference_self_check(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "self_check_plain"))
         @test sidecar_check.raw_result.iterations == 1
-        @test sidecar_check.raw_result.iterations == plain_check.raw_result.iterations
-        @test isapprox(sidecar_check.raw_result.final_mismatch, plain_check.raw_result.final_mismatch; rtol = 1e-8)
+        @test sidecar_check.raw_result.iterations == self_check.raw_result.iterations
+        @test isapprox(sidecar_check.raw_result.final_mismatch, self_check.raw_result.final_mismatch; rtol = 1e-8)
         forced_overrides = SparlectraApp._self_check_effective_overrides(Dict{String,Any}("power_flow.max_iter" => 80, "power_flow.rescue" => true, "power_flow.tol" => 1.0e-4))
         @test forced_overrides["power_flow.max_iter"] == 1
         @test forced_overrides["power_flow.rescue"] === false
@@ -1081,9 +1071,9 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
       @test rejected.metadata["final_outcome"]["numerical_converged"] === true
       @test rejected.metadata["wrong_branch_status"] == "fail"
       @test SparlectraApp.to_dict(rejected)["numerical_converged"] === true
-      plain_run = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "no_matpower_export"))
-      @test !isfile(joinpath(tmpdir, "no_matpower_export", calc_name))
-      @test !haskey(plain_run.metadata, "matpower_export_status")
+      # a run without the export option (`classic` above) writes no calc file
+      @test !isfile(joinpath(classic_dir, calc_name))
+      @test !haskey(classic.metadata, "matpower_export_status")
 
       # an unknown key in a configuration FILE is warned about and dropped;
       # the run goes through (a stored file must keep loading across
@@ -1098,30 +1088,22 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
       @test unknown.success
       @test any(record -> occursin("power_flow.typo_tol is ignored", record.message), unknown_logger.logs)
 
-      invalid_override = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "invalid_override"), config_overrides = Dict("power_flow.typo_tol" => 1.0e-8))
-      @test !invalid_override.success
-      @test invalid_override.reason == "invalid_config_override"
-      @test occursin("Unknown", something(invalid_override.message, ""))
-
-      disallowed_override = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "disallowed_override"), config_overrides = Dict("runtime.julia_threads" => "auto"))
-      @test !disallowed_override.success
-      @test disallowed_override.reason == "invalid_config_override"
-      @test occursin("not allowed", something(disallowed_override.message, ""))
-
-      invalid_value = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "invalid_value"), config_overrides = Dict("power_flow.max_iter" => 0))
-      @test !invalid_value.success
-      @test invalid_value.reason == "invalid_config_override"
-      @test occursin("positive", something(invalid_value.message, ""))
-
-      invalid_type = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "invalid_type"), config_overrides = Dict("power_flow.autodamp" => "true"))
-      @test !invalid_type.success
-      @test invalid_type.reason == "invalid_config_override"
-      @test occursin("invalid type", something(invalid_type.message, ""))
-
-      invalid_enum = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "invalid_enum"), config_overrides = Dict("power_flow.wrong_branch_detection" => "unknown"))
-      @test !invalid_enum.success
-      @test invalid_enum.reason == "invalid_config_override"
-      @test occursin("must be one of", something(invalid_enum.message, ""))
+      # a bad override fails the run and the message names the reason: unknown
+      # key, key not open to the caller, value out of range, wrong type, value
+      # outside the list
+      bad_overrides = Tuple{String,Any,String}[
+        ("power_flow.typo_tol", 1.0e-8, "Unknown"),
+        ("runtime.julia_threads", "auto", "not allowed"),
+        ("power_flow.max_iter", 0, "positive"),
+        ("power_flow.autodamp", "true", "invalid type"),
+        ("power_flow.wrong_branch_detection", "unknown", "must be one of"),
+      ]
+      for (key, value, fragment) in bad_overrides
+        refused = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "bad_override_$(key)"), config_overrides = Dict{String,Any}(key => value))
+        @test !refused.success
+        @test refused.reason == "invalid_config_override"
+        @test occursin(fragment, something(refused.message, ""))
+      end
 
       import_overrides = validate_gui_config_overrides(Dict("model.auto_profile" => "apply", "matpower_import.ratio" => "reciprocal", "matpower_import.shift_sign" => -1.0, "matpower_import.shift_unit" => "rad", "model.bus_shunt_model" => "voltage_dependent_injection"))
       @test import_overrides["model"]["auto_profile"] == "apply"
@@ -1195,10 +1177,6 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
       @test merit_result.metadata["merit_used_iterations"] isa Int
       @test any(artifact -> artifact.kind === :merit_linesearch, merit_result.artifacts)
 
-      merit_bad_key = run_sparlectra_api(casefile = casefile, config_file = template, output_dir = joinpath(tmpdir, "merit_bad_key"), config_overrides = Dict("power_flow.merit.unknown_key" => true))
-      @test !merit_bad_key.success
-      @test merit_bad_key.reason == "invalid_config_override"
-
       trust_region_output = joinpath(tmpdir, "trust_region_enabled")
       trust_region_result = run_sparlectra_api(
         casefile = casefile,
@@ -1220,9 +1198,9 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
       @test trust_region_dogleg_result.success
       @test trust_region_dogleg_result.metadata["trust_region_enabled"] === true
 
-      # the unknown-key failure contract is covered once by merit_bad_key
-      # above; a second full service run for the trust-region spelling of the
-      # same contract added runtime without a distinct behavior (step 3b)
+      # the unknown-key failure contract is covered once by the
+      # power_flow.typo_tol row above; the same check refuses the merit and
+      # trust-region spellings, so they get no run of their own
     end
   end)() end
   @testset "Local PowerFlow service" begin (function ()
@@ -1314,23 +1292,22 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
       @test isfile(joinpath(started["output_dir"], "result.json"))
       @test isfile(joinpath(started["output_dir"], "effective_config.yaml"))
 
-      diagnose_started = start_powerflow_run(Dict("casefile" => casefile, "config_file" => config_file, "output_root" => output_root, "diagnose_mode" => true, "config_overrides" => Dict("benchmark.enabled" => false)))
-      @test haskey(diagnose_started, "output_dir")
-      @test isfile(joinpath(diagnose_started["output_dir"], "diagnose_self_check_config.yaml"))
-      @test isfile(joinpath(diagnose_started["output_dir"], "diagnose.log"))
-      self_check_yaml = Sparlectra.load_yaml_dict(joinpath(diagnose_started["output_dir"], "diagnose_self_check_config.yaml"))
+      diagnosed = start_powerflow_run(Dict("casefile" => casefile, "config_file" => config_file, "output_root" => output_root, "diagnose_mode" => true, "config_overrides" => Dict("benchmark.enabled" => false, "power_flow.max_iter" => 80, "power_flow.rescue" => true)))
+      @test haskey(diagnosed, "output_dir")
+      @test isfile(joinpath(diagnosed["output_dir"], "diagnose_self_check_config.yaml"))
+      @test isfile(joinpath(diagnosed["output_dir"], "diagnose.log"))
+      self_check_yaml = Sparlectra.load_yaml_dict(joinpath(diagnosed["output_dir"], "diagnose_self_check_config.yaml"))
       @test self_check_yaml["power_flow"]["max_iter"] == 1
       @test self_check_yaml["power_flow"]["start_mode"]["angle_mode"] == "matpower_va"
       @test self_check_yaml["power_flow"]["start_mode"]["voltage_mode"] == "all_bus_vm"
       @test self_check_yaml["power_flow"]["start_mode"]["start_projection"] === false
       @test self_check_yaml["power_flow"]["qlimits"]["enabled"] === false
       # The file above SAYS max_iter=1; only the run proves it. The Web UI
-      # form submits power_flow.max_iter with every run, and before this fix
-      # that form value won, because the forced settings travelled in a
-      # configuration file and overrides sit above it.
-      diagnose_forced = start_powerflow_run(Dict("casefile" => casefile, "config_file" => config_file, "output_root" => output_root, "diagnose_mode" => true, "config_overrides" => Dict("benchmark.enabled" => false, "power_flow.max_iter" => 80, "power_flow.rescue" => true)))
-      @test diagnose_forced["iterations"] == 1
-      diagnose_effective = Sparlectra.load_yaml_dict(joinpath(diagnose_forced["output_dir"], "effective_config.yaml"))
+      # form submits power_flow.max_iter with every run (80 here), and before
+      # this fix that form value won, because the forced settings travelled in
+      # a configuration file and overrides sit above it.
+      @test diagnosed["iterations"] == 1
+      diagnose_effective = Sparlectra.load_yaml_dict(joinpath(diagnosed["output_dir"], "effective_config.yaml"))
       @test diagnose_effective["power_flow"]["max_iter"] == 1
       @test diagnose_effective["power_flow"]["rescue"] === false
 
@@ -1618,7 +1595,7 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
       @test get_powerflow_result(started["run_id"])["reason"] == "run_not_found"
       refresh = refresh_powerflow_run_registry!(output_root)
       @test refresh["status"] == "succeeded"
-      @test Set(refresh["loaded_runs"]) == Set([started["run_id"], diagnose_started["run_id"], diagnose_forced["run_id"], resolved_run["run_id"], failed["run_id"], qlimit_mode_run_ids...])
+      @test Set(refresh["loaded_runs"]) == Set([started["run_id"], diagnosed["run_id"], resolved_run["run_id"], failed["run_id"], qlimit_mode_run_ids...])
       @test get_powerflow_result(started["run_id"])["run_id"] == started["run_id"]
       recovered_artifacts = list_powerflow_artifacts(started["run_id"])
       recovered_names = Set(artifact["name"] for artifact in recovered_artifacts)
@@ -1894,10 +1871,8 @@ calc9_file = joinpath(tmpdir, "matpower_export_9", string("sp_case9_calc_", Date
     @test wmd["contingency_weights_applied"] == true
     @test wmd["contingency_weighted_cases"] == 1
     @test any(occursin("match no", l) for l in readlines(joinpath(root, "wt", "run.log")))
-    nmd = redirect_stdout(devnull) do
-      SparlectraApp.to_dict(SparlectraApp._run_contingency_service(w14, cfg, joinpath(root, "nw"), "nw", "branch"))["metadata"]
-    end
-    @test nmd["contingency_weights_applied"] == false
+    # the branch run above was given no weight file
+    @test dicts["branch"]["metadata"]["contingency_weights_applied"] == false
   end)() end
   return nothing
 end

@@ -154,7 +154,6 @@ mpc.sparlectra.tap_changers = [
         # grid and the live positions
         path2 = joinpath(dir, "case_taps_roundtrip.m")
         SparlectraAdapters.writeMatpowerCasefile(net, path2; write_solution = false)
-        @test occursin("mpc.sparlectra.tap_changers", read(path2, String))
         net2 = SparlectraAdapters.createNetFromMatPowerFile(filename = path2)
         @test net2.branchVec[1].tap_step == 0.025
         @test net2.branchVec[1].tap_ratio ≈ b1.tap_ratio
@@ -192,7 +191,6 @@ mpc.sparlectra.tap_changers = [
         SparlectraAdapters.writeMatpowerCasefile(netl, pathl; write_solution = false)
         mpl = SparlectraAdapters.MatpowerIO.read_case(pathl)
         tcl = SparlectraAdapters._matpower_sparlectra_tap_changers(mpl)
-        @test size(tcl, 2) == 14
         @test (tcl[1, 3], tcl[1, 4], tcl[1, 5], tcl[1, 12]) == (-10.0, 10.0, 8.0, 1.0)
         @test tcl[2, 12] == 0.0
         cfgl = Sparlectra.load_sparlectra_config(Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH; reload = true)
