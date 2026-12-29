@@ -997,8 +997,8 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
   diagram = something(tryparse(Int, String(get(query, "diagram", "1"))), 1)
   1 <= diagram <= length(net.layout.diagrams) || (diagram = 1)
   boxes = _webui_diagram_boxes(net, output_dir; tap_positions = taps, setpoints, parameters)
-  # after the boxes, which take the set values from the net of the case
-  isempty(output_dir) || _webui_put_run_values!(net, output_dir)
+  # into a copy: `net` is kept for the next page, also for that of the case
+  isempty(output_dir) || (net = _webui_put_run_values!(deepcopy(net), output_dir))
   operate_action = (!isempty(run_id) && finished) ? "/powerflow/result/$(_webui_urlencode(run_id))/operate" : ""
   return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer, operate_action))
 end
