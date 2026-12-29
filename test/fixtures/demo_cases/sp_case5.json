@@ -36,23 +36,23 @@
     "explicit": {
       "evening_peak": {
         "converged": true,
-        "max_branch_loading_pct": 79.644126
+        "max_branch_loading_pct": 79.644069
       },
       "line_Borntal_Lindhof_out": {
         "converged": true,
-        "max_branch_loading_pct": 122.325043
+        "max_branch_loading_pct": 122.313811
       }
     },
     "mode": "explicit"
   },
   "short_circuit": {
     "Lindhof_110": {
-      "ik_kA": 1.53397,
-      "sk_MVA": 292.260629
+      "ik_kA": 1.511809,
+      "sk_MVA": 288.038221
     },
     "Sandau_110": {
-      "ik_kA": 10.951551,
-      "sk_MVA": 2086.55074
+      "ik_kA": 10.88972,
+      "sk_MVA": 2074.7704
     }
   },
   "state_estimation": {

@@ -20,6 +20,16 @@ _webui_switch_field(path::AbstractString)::String = _webui_is_case_file(path) ? 
 const _WEBUI_LAYOUT_NET_CACHE = Dict{Tuple{String,Vector{String},Vector{String},Vector{String},Vector{String}},Tuple{Float64,Net}}()
 const _WEBUI_LAYOUT_NET_CACHE_LOCK = ReentrantLock()
 
+# the configuration of a case with the positions and values of a run
+function _webui_diagram_config(path::AbstractString, config_file::AbstractString; switch_positions::Vector{String}, tap_positions::Vector{String}, setpoints::Vector{String}, parameters::Vector{String})::SparlectraConfig
+  overrides = Dict{String,Any}()
+  isempty(switch_positions) || (overrides[_webui_switch_key(path)] = switch_positions)
+  isempty(tap_positions) || (overrides["model.tap_positions"] = tap_positions)
+  isempty(setpoints) || (overrides["model.unit_setpoints"] = setpoints)
+  isempty(parameters) || (overrides["model.branch_parameters"] = parameters)
+  return resolve_config(isempty(strip(config_file)) ? DEFAULT_SPARLECTRA_CONFIG_PATH : String(config_file), String(path), overrides).config
+end
+
 # the net of a case as the power-flow run imports it; `switch_positions`,
 # `tap_positions`, `setpoints` (model.unit_setpoints) and `parameters`
 # (model.branch_parameters) of a run when the diagram shows a run that set some. The layout of a case file gets a switch
@@ -29,12 +39,7 @@ function _webui_layout_net(path::AbstractString, config_file::AbstractString; sw
   key = (String(path), switch_positions, tap_positions, setpoints, parameters)
   hit = lock(() -> get(_WEBUI_LAYOUT_NET_CACHE, key, nothing), _WEBUI_LAYOUT_NET_CACHE_LOCK)
   (hit !== nothing && hit[1] == stamp) && return hit[2]
-  overrides = Dict{String,Any}()
-  isempty(switch_positions) || (overrides[_webui_switch_key(path)] = switch_positions)
-  isempty(tap_positions) || (overrides["model.tap_positions"] = tap_positions)
-  isempty(setpoints) || (overrides["model.unit_setpoints"] = setpoints)
-  isempty(parameters) || (overrides["model.branch_parameters"] = parameters)
-  cfg = resolve_config(isempty(strip(config_file)) ? DEFAULT_SPARLECTRA_CONFIG_PATH : String(config_file), String(path), overrides).config
+  cfg = _webui_diagram_config(path, config_file; switch_positions, tap_positions, setpoints, parameters)
   net = _with_kept_documents(() -> import_case(String(path), cfg; run_kind = :powerflow).net, _switch_memory(path))
   _webui_is_case_file(path) && (net.layout = layout_with_branch_switches(net))
   # a few cases at a time: a large net costs memory as long as it is held
@@ -180,7 +185,8 @@ A state-estimation run
 gives the bus results from `se_state.csv` (estimated voltage and injection)
 and the branch flows on the estimated state from `branch_flows.csv`.
 The box of a coupler (a bus link) has its flow from `link_flows.csv`, after a
-state estimation from `se_link_flows.csv`.
+state estimation from `se_link_flows.csv`. The box of a bus has its name as
+a fault location in `"bus"`.
 """
 function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_positions::Vector{String} = String[], setpoints::Vector{String} = String[], parameters::Vector{String} = String[])::Dict{String,Dict{String,Any}}
   buses = Dict{Int,Dict{String,String}}()
@@ -231,6 +237,8 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_position
   mw(x) = string(_webui_fmt(x, 3), " MW")
   mvar(x) = string(_webui_fmt(x, 3), " Mvar")
   busname(b) = net.nodeVec[Int(b)].comp.cName
+  # the name a bus has as a fault location
+  fault_names = Dict{Int,String}(b => name for (name, b) in net.busDict)
   boxes = Dict{String,Dict{String,Any}}()
   L = net.layout
   L === nothing && return boxes
@@ -390,7 +398,7 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_position
     haskey(boxes, key) && continue
     name = layout_item_info(net, it).name
     if it.kind === :node
-      boxes[key] = Dict{String,Any}("title" => it.index in isolated ? "Bus $(name) (isolated)" : "Bus $(name)", "rows" => bus_rows(it.index))
+      boxes[key] = Dict{String,Any}("title" => it.index in isolated ? "Bus $(name) (isolated)" : "Bus $(name)", "rows" => bus_rows(it.index), "bus" => get(fault_names, it.index, ""))
     elseif it.kind === :branch
       br = net.branchVec[it.index]
       taps = Dict{String,Any}[]
@@ -596,7 +604,7 @@ _webui_json(d::AbstractDict)::String = string("{", join((string(_webui_json(stri
 _webui_json_response(d::AbstractDict; status::Integer = 200) = SparlectraWebUIResponse(status, _webui_json(d); content_type = "application/json; charset=utf-8")
 
 """
-    render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer, operate_action) -> String
+    render_line_diagram_page(net; title, diagram, boxes, has_run, base_query, renderer, operate_action, fault_url) -> String
 
 The page of the line diagram: a chooser when the layout has more than one
 diagram, the SVG of diagram `diagram` drawn by `renderer` (the renderer
@@ -604,15 +612,17 @@ registered with `register_layout_renderer!`), and a value box per clicked
 element with the content of `boxes` (see `_webui_diagram_boxes`): the set
 values and, with `has_run`, a result column. At most four boxes are open
 side by side; a fifth click closes the oldest, a click on an element already
-shown marks its box. All box contents are in the page, nothing is fetched. With
+shown marks its box. The set values and results are in the page. With
 `operate_action` (the operate route of a finished run) the box of a switch with a
 name (its mRID, or the id in a case file) opens or closes it, and the box of a
 transformer has a field per tap changer. The page collects these changes, lists
 them in its head and draws them, and one Recompute button posts them all: the
 run is repeated with them. They stay while the diagram is changed or reloaded.
+With `fault_url` (the short-circuit route up to the bus name) the box of a bus has
+a button that computes the three-phase fault there.
 Throws `ArgumentError` when no renderer is registered.
 """
-function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, boxes::AbstractDict = Dict{String,Dict{String,Any}}(), has_run::Bool = false, base_query::AbstractString = "", renderer = layout_renderer(), operate_action::AbstractString = "")::String
+function render_line_diagram_page(net::Net; title::AbstractString, diagram::Int = 1, boxes::AbstractDict = Dict{String,Dict{String,Any}}(), has_run::Bool = false, base_query::AbstractString = "", renderer = layout_renderer(), operate_action::AbstractString = "", fault_url::AbstractString = "")::String
   renderer === nothing && throw(ArgumentError("render_line_diagram_page: no layout renderer is registered"))
   L = net.layout
   esc = _webui_escape
@@ -655,6 +665,7 @@ body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; 
 .ld-vbox th { color: #8b949e; font-weight: normal; }
 .ld-vbox td.ld-sec { padding-top: 6px; color: #8b949e; }
 .ld-vbox .ld-op { margin-top: 6px; }
+.ld-vbox .ld-fault-note { max-width: 32em; white-space: normal; margin-top: 4px; }
 .ld-vbox summary { margin-top: 8px; cursor: pointer; }
 .ld-vbox button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; padding: 3px 8px; font: 12px sans-serif; cursor: pointer; }
 .ld-vbox button:hover { border-color: #ffd33d; }
@@ -667,6 +678,7 @@ body { margin: 0; background: #0b0f14; color: #e6edf3; font-family: sans-serif; 
 const B = """, _webui_json(boxes), """;
 const RUN = """, has_run ? "true" : "false", """;
 const OPERATE_URL = """, _webui_json(operate_action), """;
+const FAULT_URL = """, _webui_json(fault_url), """;
 // a click opens a box next to the boxes already open: at most four, a fifth
 // closes the oldest; a second click on an element already shown marks its box
 const MAX_BOXES = 4;
@@ -829,6 +841,43 @@ function valueForm(given, name) {
   show();
   return {div: div, show: show, branch: given.kind === 'branch'};
 }
+// the three-phase fault at a bus, computed on request for the network as
+// drawn; changes that wait for Recompute are not part of it
+function faultForm(bus) {
+  const div = cell('div', '', 'ld-op');
+  const b = cell('button', 'Short circuit');
+  b.type = 'button';
+  const out = cell('div', '');
+  function line(text) { out.appendChild(cell('div', text, 'ld-fault-note')); }
+  function table(title, rows) {
+    const tab = document.createElement('table');
+    [[title, 'max', 'min']].concat(rows).forEach(function (r, n) {
+      const tr = document.createElement('tr');
+      r.forEach(function (c) { tr.appendChild(cell(n ? 'td' : 'th', c)); });
+      tab.appendChild(tr);
+    });
+    out.appendChild(tab);
+  }
+  b.addEventListener('click', function () {
+    b.disabled = true;
+    out.replaceChildren(document.createTextNode('computing ...'));
+    fetch(FAULT_URL + encodeURIComponent(bus), {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (f) {
+      out.replaceChildren();
+      if (f.message) { line(f.message); }
+      if (f.rows) { table('', f.rows); }
+      if (f.fed_by && f.fed_by.length) { table("Ik'' fed by", f.fed_by); }
+      if (CHANGES.size) { line('Without the changes that are not computed yet.'); }
+      if (f.notes && f.notes.length) {
+        const more = document.createElement('details');
+        more.appendChild(cell('summary', 'Assumptions (' + f.notes.length + ')'));
+        f.notes.forEach(function (t) { more.appendChild(cell('div', t, 'ld-fault-note')); });
+        out.appendChild(more);
+      }
+    }).catch(function () { out.replaceChildren(document.createTextNode('The Web UI does not answer.')); }).finally(function () { b.disabled = false; });
+  });
+  div.append(b, out);
+  return {div: div, show: function () {}};
+}
 function openBox(key, el) {
   const known = shown.find(function (b) { return b.key === key; });
   if (known) {
@@ -868,6 +917,7 @@ function openBox(key, el) {
     div.appendChild(tab);
   }
   const forms = el.getAttribute('data-mrid') ? [switchForm(el, box.title)] : OPERATE_URL ? (box.taps || []).map(function (t) { return tapForm(t, box.title); }).concat((box.inputs || []).map(function (v) { return valueForm(v, box.title + (box.at || '')); })) : [];
+  if (FAULT_URL && box.bus) { forms.push(faultForm(box.bus)); }
   // the five parameters of a branch are folded, so the box stays short; open
   // when one of them is changed or was set for this run
   const params = (box.inputs || []).filter(function (v) { return v.kind === 'branch'; });
@@ -952,6 +1002,34 @@ if (view && view.path === location.pathname) {
 </script></body></html>""")
 end
 
+# The case a diagram shows and the positions and values it is drawn with:
+# those of the run `run_id`, or none for the case `query["casefile"]`.
+# `missing_message` says why there is no case to read.
+function _webui_diagram_source(query::AbstractDict, run_id::AbstractString, case_directory)::NamedTuple
+  casefile = String(get(query, "casefile", ""))
+  output_dir = ""
+  finished = false
+  if isempty(run_id)
+    # the user's case folder, the scratch space, then the shipped cases
+    # (read in place); the message names every place searched
+    located, searched = _webui_locate_case(casefile, case_directory)
+    case_path = something(located, "")
+    missing_message = _webui_case_not_found_message(casefile, searched)
+  else
+    job = get_webui_powerflow_job(run_id)
+    text(v) = (v === nothing || v === missing) ? "" : String(strip(string(v)))
+    case_path = text(get(job, "resolved_casefile", nothing))
+    isempty(case_path) && (case_path = text(get(job, "casefile", nothing)))
+    output_dir = text(get(job, "output_dir", nothing))
+    finished = !(lowercase(text(get(job, "status", ""))) in _WEBUI_ACTIVE_RUN_STATUSES)
+    missing_message = "Case not found: $(case_path)"
+  end
+  (isfile(case_path) || isdir(case_path)) && (missing_message = "")
+  run_list(read, args...) = isempty(output_dir) || !isempty(missing_message) ? String[] : read(output_dir, args...)
+  values = (switch_positions = run_list(_webui_run_switch_positions, case_path), tap_positions = run_list(_webui_run_tap_positions), setpoints = run_list(_webui_run_unit_setpoints), parameters = run_list(_webui_run_branch_parameters))
+  return (; case_path, output_dir, finished, missing_message, values)
+end
+
 """
     handle_line_diagram(query; run_id, output_root, case_directory, config_file) -> SparlectraWebUIResponse
 
@@ -968,39 +1046,107 @@ function handle_line_diagram(query::AbstractDict; run_id::AbstractString = "", o
   # below can be shown
   renderer = layout_renderer()
   renderer === nothing && return _webui_html(string("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Line diagram</title><link rel=\"stylesheet\" href=\"/static/sparlectra.css\"></head><body>", _webui_line_diagram_info_html(open = true), "</body></html>"))
-  output_dir = ""
-  base_query = ""
-  searched = String[]
-  finished = false
-  if isempty(run_id)
-    # the user's case folder, the scratch space, then the shipped cases
-    # (read in place); the message names every place searched
-    located, searched = _webui_locate_case(String(get(query, "casefile", "")), case_directory)
-    case_path = something(located, "")
-    base_query = string("<input type=\"hidden\" name=\"casefile\" value=\"", _webui_escape(String(get(query, "casefile", ""))), "\">")
-  else
-    job = get_webui_powerflow_job(run_id)
-    text(v) = (v === nothing || v === missing) ? "" : String(strip(string(v)))
-    case_path = text(get(job, "resolved_casefile", nothing))
-    isempty(case_path) && (case_path = text(get(job, "casefile", nothing)))
-    output_dir = text(get(job, "output_dir", nothing))
-    finished = !(lowercase(text(get(job, "status", ""))) in _WEBUI_ACTIVE_RUN_STATUSES)
-  end
+  shown = _webui_diagram_source(query, run_id, case_directory)
+  (; case_path, output_dir) = shown
   message(msg) = _webui_html(string("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Line diagram</title></head><body style=\"font-family:sans-serif\"><p>", _webui_escape(msg), "</p></body></html>"); status = 404)
-  (isempty(case_path) || !(isfile(case_path) || isdir(case_path))) && return message(isempty(run_id) ? _webui_case_not_found_message(String(get(query, "casefile", "")), searched) : "Case not found: $(case_path)")
-  positions = isempty(output_dir) ? String[] : _webui_run_switch_positions(output_dir, case_path)
-  taps = isempty(output_dir) ? String[] : _webui_run_tap_positions(output_dir)
-  setpoints = isempty(output_dir) ? String[] : _webui_run_unit_setpoints(output_dir)
-  parameters = isempty(output_dir) ? String[] : _webui_run_branch_parameters(output_dir)
-  net = _webui_layout_net(case_path, config_file; switch_positions = positions, tap_positions = taps, setpoints, parameters)
+  isempty(shown.missing_message) || return message(shown.missing_message)
+  net = _webui_layout_net(case_path, config_file; shown.values...)
   net.layout === nothing && return message("The case $(basename(case_path)) has no diagram layout. A CGMES delivery with a DL profile or an SCF file with a sparlectra.layout block has one; an SCF file written by another program has none.")
   diagram = something(tryparse(Int, String(get(query, "diagram", "1"))), 1)
   1 <= diagram <= length(net.layout.diagrams) || (diagram = 1)
-  boxes = _webui_diagram_boxes(net, output_dir; tap_positions = taps, setpoints, parameters)
+  (; tap_positions, setpoints, parameters) = shown.values
+  boxes = _webui_diagram_boxes(net, output_dir; tap_positions, setpoints, parameters)
   # into a copy: `net` is kept for the next page, also for that of the case
   isempty(output_dir) || (net = _webui_put_run_values!(deepcopy(net), output_dir))
-  operate_action = (!isempty(run_id) && finished) ? "/powerflow/result/$(_webui_urlencode(run_id))/operate" : ""
-  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer, operate_action))
+  run_url = "/powerflow/result/$(_webui_urlencode(run_id))"
+  operate_action = (!isempty(run_id) && shown.finished) ? run_url * "/operate" : ""
+  casefile = String(get(query, "casefile", ""))
+  base_query = isempty(run_id) ? string("<input type=\"hidden\" name=\"casefile\" value=\"", _webui_escape(casefile), "\">") : ""
+  fault_url = isempty(run_id) ? "/powerflow/line-diagram/short-circuit?casefile=$(_webui_urlencode(casefile))&bus=" : shown.finished ? run_url * "/short-circuit?bus=" : ""
+  return _webui_html(render_line_diagram_page(net; title = basename(case_path), diagram, boxes, has_run = !isempty(output_dir), base_query, renderer, operate_action, fault_url))
+end
+
+# the voltage and current rows of the three-phase fault at one bus, from the
+# rows of the maximum and the minimum case
+function _webui_fault_rows(worst::NamedTuple, least::NamedTuple)::Vector{Vector{String}}
+  text(x, digits, unit) = isfinite(x) ? string(_webui_fmt(x, digits), unit) : "-"
+  return [[label, text(getproperty(worst, field), digits, unit), text(getproperty(least, field), digits, unit)] for (label, field, digits, unit) in (("Ik''", :ik_kA, 3, " kA"), ("ip", :ip_kA, 3, " kA"), ("Sk''", :sk_MVA, 1, " MVA"))]
+end
+
+# what feeds the fault, one row per line, transformer and source at the bus
+# with its current in the maximum and the minimum case, the largest first; an
+# element on another busbar of the same node names this busbar
+function _webui_fault_feeds(worst::AbstractVector, least::AbstractVector, bus::AbstractString)::Vector{Vector{String}}
+  key(f) = (f.kind, f.name, f.busbar, f.branch_idx)
+  text(f) = f === nothing ? "-" : string(_webui_fmt(f.ik_kA, 3), " kA")
+  low = Dict(key(f) => f for f in least)
+  known = Set(key(f) for f in worst)
+  return map(vcat(worst, filter(f -> !(key(f) in known), least))) do f
+    name = isempty(f.remote_bus) ? string(f.name, isempty(f.busbar) ? "" : " (" * replace(String(f.kind), "_" => " ") * ")") : string(f.name, " from ", f.remote_bus)
+    [f.busbar in ("", bus) ? name : string(name, " at ", f.busbar), key(f) in known ? text(f) : "-", text(get(low, key(f), nothing))]
+  end
+end
+
+# the case imported last for a fault, with what it was imported for: the next
+# bus of the same diagram does not read the files again
+const _WEBUI_FAULT_CASE = Ref{Any}(nothing)
+const _WEBUI_FAULT_CASE_LOCK = ReentrantLock()
+
+function _webui_fault_case(path::AbstractString, config_file::AbstractString; values...)::Sparlectra.ImportedCase
+  cfg = _webui_diagram_config(path, config_file; values...)
+  key = (String(path), mtime(path), NamedTuple(values), cfg.shortcircuit)
+  return lock(_WEBUI_FAULT_CASE_LOCK) do
+    kept = _WEBUI_FAULT_CASE[]
+    (kept !== nothing && isequal(kept[1], key)) && return kept[2]
+    imported = _with_kept_documents(() -> import_case(String(path), cfg; run_kind = :short_circuit), _switch_memory(path))
+    _WEBUI_FAULT_CASE[] = (key, imported)
+    return imported
+  end
+end
+
+"""
+    handle_line_diagram_short_circuit(query; run_id, case_directory, config_file) -> SparlectraWebUIResponse
+
+GET /powerflow/result/<run_id>/short-circuit?bus=<name> and
+/powerflow/line-diagram/short-circuit?casefile=<case>&bus=<name>, the button
+Short circuit in the box of a bus: the three-phase fault at that bus alone
+([`runShortCircuit!`](@ref), maximum and minimum case) in the network as the
+diagram shows it, with the positions and values of the run and the
+short-circuit settings of the case. No run is started and no file is written.
+The answer is JSON: `rows` with Ik'', ip and Sk'' (`[quantity, max, min]`),
+`notes` with the substituted or missing source data and a `message` when the
+maximum is a lower bound; or a `message` alone when nothing can be computed.
+`fed_by` has the lines, transformers and sources at the bus with their currents
+(`[element, max, min]`).
+"""
+function handle_line_diagram_short_circuit(query::AbstractDict; run_id::AbstractString = "", case_directory = nothing, config_file::AbstractString = "")::SparlectraWebUIResponse
+  refuse(status, message) = _webui_json_response(Dict("message" => message); status)
+  bus = String(get(query, "bus", ""))
+  isempty(bus) && return refuse(400, "No bus given.")
+  shown = _webui_diagram_source(query, run_id, case_directory)
+  isempty(shown.missing_message) || return refuse(404, shown.missing_message)
+  # asked first: it reads the file only once and saves the import
+  _webui_case_has_short_circuit_data(shown.case_path) || return refuse(422, "The case has no short-circuit data of its sources.")
+  row_max, row_min, fed_by = try
+    imported = _webui_fault_case(shown.case_path, config_file; shown.values...)
+    source = get(imported.provenance, "cgmes_result", imported.net)
+    state = _sc_source_data_state(source isa Net ? source.sc_sources : source.shortcircuit)
+    (state.total == 0 || state.refused) && return refuse(422, _SC_NO_DATA_MESSAGE)
+    c_factor, _ = _sc_study_c_factor(imported.config, imported.studies.short_circuit)
+    # one bus: a single solve, not the pass over the whole matrix
+    sc_max, sc_min, _ = _sc_max_min(source, imported.config, c_factor; buses = [bus], sweep_method = :solves, contributions = true)
+    only(sc_max.rows), only(sc_min.rows), _webui_fault_feeds(sc_max.contributions, sc_min.contributions, bus)
+  catch err
+    # a run being aborted stops this evaluation as well
+    err isa PowerFlowAborted && return refuse(409, "Stopped, because a run was aborted. Please try again.")
+    _webui_unexpected_failure(err, _WEBUI_CGMES_READ_FAILURES, "the short circuit at bus $(bus)")
+    return refuse(422, sprint(showerror, err))
+  end
+  row_max.status === :isolated && return refuse(200, "The bus is isolated.")
+  row_max.status === :no_source && return refuse(200, "No short-circuit source feeds this bus.")
+  answer = Dict{String,Any}("rows" => _webui_fault_rows(row_max, row_min), "fed_by" => fed_by, "notes" => union(row_max.reasons, row_min.reasons))
+  row_max.lower_bound && (answer["message"] = "The maximum is a lower bound: a source without data is left out.")
+  return _webui_json_response(answer)
 end
 
 # one change of the line diagram, "switch:<name>=open", "switch:<name>=closed",

@@ -85,43 +85,44 @@ function run_legacy_cgmes_importer_tests()
         @test startswith(cgmes_report_plain(out_f), "CGMES import report\n")
       end)() end
 
-      # The Web UI "Short circuit" button on the fixtures, which carry what
-      # their source cases carry. sp_case14 comes from a case file with the
-      # feeder of its external grid: the delivery has the feeder's
-      # short-circuit currents, the two machines have no data and are
-      # flagged. sp_casePST comes from a case without any source
-      # data: nothing an impedance could come from, the button is not offered
-      # and the run refuses. With a rated power on its machines the table is
-      # complete on the default reactance and the run ends with a warning.
+      # The Web UI "Short circuit" button on the fixtures. sp_case14 has data
+      # for its feeder and both machines; without that of the machines they
+      # are flagged. sp_casePST without the data of its only machine has
+      # nothing an impedance could come from: the button is not offered and
+      # the run refuses. With a rated power alone the table is complete on the
+      # default reactance and the run ends with a warning.
       @testset "short_circuit_mode service runs on a fixture" begin (function ()
         root = mktempdir()
         cfg = joinpath(root, "c.yaml")
         write(cfg, "config_version: 1\npower_flow:\n  max_iter: 40\n")
-        z = _pack_cgmes_fixture_zip("sp_case14")
+        # a fixture delivery without the short-circuit data of its machines,
+        # or with a rated power alone
+        function changed_dir(case; rated = false)
+          dir = mktempdir()
+          for f in readdir(cgmes_fixture_dir(case); join = true)
+            text = read(f, String)
+            if occursin("_EQ", basename(f))
+              text = replace(text, r" *<cim:(RotatingMachine\.ratedS|SynchronousMachine\.satDirectSubtransX)>.*\n" => "")
+              rated && (text = replace(text, "  </cim:SynchronousMachine>" => "    <cim:RotatingMachine.ratedS>100</cim:RotatingMachine.ratedS>\n  </cim:SynchronousMachine>"))
+            end
+            write(joinpath(dir, basename(f)), text)
+          end
+          return dir
+        end
+        sc_run(zip) = run_with_expected_warnings(() -> start_powerflow_run(Dict("casefile" => zip, "config_file" => cfg, "output_root" => root, "short_circuit_mode" => true)), String[])
 
-        @test !SparlectraApp._webui_case_has_short_circuit_data(cgmes_fixture_dir("sp_casePST"))
-        refused = start_powerflow_run(Dict("casefile" => _pack_cgmes_fixture_zip("sp_casePST"), "config_file" => cfg, "output_root" => root, "short_circuit_mode" => true))
+        bare_dir = changed_dir("sp_casePST")
+        @test !SparlectraApp._webui_case_has_short_circuit_data(bare_dir)
+        refused = sc_run(_pack_cgmes_dir_zip(bare_dir, "sp_casePST_bare"))
         @test refused["status"] == "failed"
         @test refused["reason"] == "short_circuit_data_missing"
         @test occursin("rated power", refused["message"])
-        rated_dir = mktempdir()
-        for f in readdir(cgmes_fixture_dir("sp_casePST"); join = true)
-          text = read(f, String)
-          occursin("_EQ", basename(f)) && (text = replace(text, "  </cim:SynchronousMachine>" => "    <cim:RotatingMachine.ratedS>100</cim:RotatingMachine.ratedS>\n  </cim:SynchronousMachine>"))
-          write(joinpath(rated_dir, basename(f)), text)
-        end
+        rated_dir = changed_dir("sp_casePST"; rated = true)
         @test SparlectraApp._webui_case_has_short_circuit_data(rated_dir)
-        rated_zip = joinpath(mktempdir(), "sp_casePST_rated_CGMES.zip")
-        ZipArchives.ZipWriter(rated_zip) do w
-          for f in sort(readdir(rated_dir; join = true))
-            ZipArchives.zip_newfile(w, basename(f))
-            write(w, read(f))
-          end
-        end
         # the engine's warnings about substituted defaults belong to the
         # result: the service writes them into run.log, none reaches the
         # console (an empty list of expected warnings fails on any)
-        on_defaults = run_with_expected_warnings(() -> start_powerflow_run(Dict("casefile" => rated_zip, "config_file" => cfg, "output_root" => root, "short_circuit_mode" => true)), String[])
+        on_defaults = sc_run(_pack_cgmes_dir_zip(rated_dir, "sp_casePST_rated"))
         on_defaults_log = read(joinpath(on_defaults["output_dir"], "run.log"), String)
         @test occursin("Substituted defaults:", on_defaults_log)
         @test occursin("has no usable x''_d", on_defaults_log)
@@ -131,25 +132,30 @@ function run_legacy_cgmes_importer_tests()
         # sp_case14: the feeder of the source case is in the delivery
         @test SparlectraApp._webui_case_has_short_circuit_data(cgmes_fixture_dir("sp_case14"))
         @test occursin("ExternalNetworkInjection.maxInitialSymShCCurrent", read(joinpath(cgmes_fixture_dir("sp_case14"), "sp_case14_EQ.xml"), String))
-        sc = run_with_expected_warnings(() -> start_powerflow_run(Dict("casefile" => z, "config_file" => cfg, "output_root" => root, "short_circuit_mode" => true)), String[])
-        sc_log = read(joinpath(sc["output_dir"], "run.log"), String)
+        partial = sc_run(_pack_cgmes_dir_zip(changed_dir("sp_case14"), "sp_case14_partial"))
+        sc_log = read(joinpath(partial["output_dir"], "run.log"), String)
         # the delivery carries the maximum active power of its units
         # (GeneratingUnit.maxOperatingP), the default stands on it
         @test all(text -> occursin(text, sc_log), ("Substituted defaults:", "default 0.2 pu on its maximum active power 50.0 MW", "default 0.2 pu on its maximum active power 35.0 MW"))
-        @test sc["success"] === true
+        @test partial["success"] === true
         # one source with data, two without: a warning that says so
-        @test sc["status"] == "warning"
-        @test sc["reason"] == "short_circuit_partial_defaults"
-        @test sc["metadata"]["sc_sources"] == 3 && sc["metadata"]["sc_sources_with_data"] == 1
+        @test partial["status"] == "warning"
+        @test partial["reason"] == "short_circuit_partial_defaults"
+        @test partial["metadata"]["sc_sources"] == 3 && partial["metadata"]["sc_sources_with_data"] == 1
+        @test partial["metadata"]["sc_flagged_rows"] == 14
+        # the delivery as shipped has data for all three
+        sc = sc_run(_pack_cgmes_fixture_zip("sp_case14"))
+        @test sc["status"] == "succeeded"
+        @test sc["metadata"]["sc_sources"] == 3 && sc["metadata"]["sc_sources_with_data"] == 3
         @test sc["metadata"]["run_mode"] == "short_circuit"
         @test sc["metadata"]["sc_case_rows"] == 14
-        @test sc["metadata"]["sc_flagged_rows"] == 14
+        @test sc["metadata"]["sc_flagged_rows"] == 0
         @test sc["metadata"]["sc_max_ik_kA"] > 0.0
         rid = sc["run_id"]
         max_rows = run_csv(joinpath(root, rid, "short_circuit_max.csv"))
         @test max_rows.header == ["bus", "vn_kV", "island", "status", "c", "zk_ohm", "rx_ratio", "ik_kA", "sk_MVA", "kappa", "ip_kA", "flagged", "reasons", "lower_bound"]
         @test length(max_rows.rows) == 14
-        @test all(occursin("true", row[12]) for row in max_rows.rows)
+        @test all(occursin("false", row[12]) for row in max_rows.rows)
         # the delivery and the case file it was written from give the same
         # currents: the reference values of the case file hold here as well
         case_reference = Sparlectra.scf_json_parse(read(joinpath(@__DIR__, "fixtures", "demo_cases", "sp_case14.json"), String))["short_circuit"]
