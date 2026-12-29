@@ -2023,7 +2023,7 @@ function _webui_settings_sections_html(; profile_values, config_default, profile
 </fieldset>
 """
   return """
-<label data-ac-only-field title=\"Convergence bound for the largest single bus mismatch, active and reactive alike. Physically tol times the case base: 1e-8 pu equals 1 W at a 100 MVA base.\">$(_webui_field_label("power_flow_tol", "Tolerance"))<span class=\"tolerance-field\"><input name=\"power_flow_tol\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" data-tolerance-input value=\"$(_webui_input_value(profile_values, "power_flow_tol", _webui_option_default("power_flow_tol")))\"><span class=\"tolerance-spin\"><button type=\"button\" class=\"tolerance-spin-up\" data-tolerance-direction=\"up\" aria-label=\"Increase tolerance exponent\">&#9650;</button><button type=\"button\" class=\"tolerance-spin-down\" data-tolerance-direction=\"down\" aria-label=\"Decrease tolerance exponent\">&#9660;</button></span></span></label><label data-ac-only-field class=\"tolerance-unit\" title=\"Unit of the tolerance value. MW states the bound physically, converted with the case base at run time (1 MW at 100 MVA is 1e-2 pu); pu is the classic form.\">$(_webui_field_label("power_flow_tol_unit", "Unit"))<select name=\"power_flow_tol_unit\"><option value=\"pu\"$(_webui_input_value(profile_values, "power_flow_tol_unit", _webui_option_default("power_flow_tol_unit")) == "MW" ? "" : " selected")>pu</option><option value=\"MW\"$(_webui_input_value(profile_values, "power_flow_tol_unit", _webui_option_default("power_flow_tol_unit")) == "MW" ? " selected" : "")>MW</option></select></label>
+<label data-ac-only-field title=\"Convergence bound for the largest single bus mismatch, active and reactive alike. Physically tol times the case base: 1e-4 pu equals 10 kW at a 100 MVA base.\">$(_webui_field_label("power_flow_tol", "Tolerance"))<span class=\"tolerance-field\"><input name=\"power_flow_tol\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" data-tolerance-input value=\"$(_webui_input_value(profile_values, "power_flow_tol", _webui_option_default("power_flow_tol")))\"><span class=\"tolerance-spin\"><button type=\"button\" class=\"tolerance-spin-up\" data-tolerance-direction=\"up\" aria-label=\"Increase tolerance exponent\">&#9650;</button><button type=\"button\" class=\"tolerance-spin-down\" data-tolerance-direction=\"down\" aria-label=\"Decrease tolerance exponent\">&#9660;</button></span></span></label><label data-ac-only-field class=\"tolerance-unit\" title=\"Unit of the tolerance value. MW states the bound physically, converted with the case base at run time (1 MW at 100 MVA is 1e-2 pu); pu is the classic form.\">$(_webui_field_label("power_flow_tol_unit", "Unit"))<select name=\"power_flow_tol_unit\"><option value=\"pu\"$(_webui_input_value(profile_values, "power_flow_tol_unit", _webui_option_default("power_flow_tol_unit")) == "MW" ? "" : " selected")>pu</option><option value=\"MW\"$(_webui_input_value(profile_values, "power_flow_tol_unit", _webui_option_default("power_flow_tol_unit")) == "MW" ? " selected" : "")>MW</option></select></label>
 <label data-nr-only-field>$(_webui_field_label("power_flow_max_iter", "Maximum iterations"))<input name=\"power_flow_max_iter\" type=\"number\" min=\"1\" value=\"$(_webui_input_value(profile_values, "power_flow_max_iter", _webui_option_default("power_flow_max_iter")))\"></label>
 <fieldset class=\"contingency-screening-options\">
 <legend>N-1 contingency</legend>
@@ -2450,7 +2450,7 @@ document.addEventListener('DOMContentLoaded', function () {
   // exponent of THEIR field
   const stepSciInput = function (input, direction) {
     if (input.disabled) return;
-    const parts = parseToleranceParts(input.value) || {mantissa: 1, exponent: input.name === 'power_flow_tol' ? -8 : -4};
+    const parts = parseToleranceParts(input.value) || {mantissa: 1, exponent: -4};
     input.value = formatToleranceParts(parts.mantissa, parts.exponent + direction);
     input.dispatchEvent(new Event('change', {bubbles: true}));
   };
@@ -3164,7 +3164,7 @@ function _webui_scenarios_editor_fragment(;
     "<section class=\"panel\"><h2>Scenarios in $(cesc) ($(length(scenarios)))</h2>",
     isempty(scenarios) ? "<p>The case file lists no scenario yet.</p>" : "<table><thead><tr><th>name</th><th>weight</th><th>ops</th><th>actions</th></tr></thead><tbody>$(list_rows)</tbody></table>",
     "<p><a href=\"/powerflow/scenarios?case=$(cenc)\">new scenario</a> | run from the main page with scenario source \"case file scenarios\"</p>",
-    isempty(actions) ? "" : "<p>Remedial actions in the case file, tried on every outage with a violation: $(join((esc(String(a.name)) for a in actions), ", ")).</p>",
+    isempty(actions) ? "" : "<p>Remedial actions in the case file, tried on every outage with a violation or load to supply again: $(join((esc(String(a.name)) for a in actions), ", ")).</p>",
     "</section>",
   )
   comp_opts_html = join(("<option value=\"$(id)\" data-class=\"$(cls)\">$(esc(labeltext))</option>" for (cls, id, labeltext) in component_options), "")
@@ -3626,7 +3626,7 @@ function _webui_contingency_table_section(result::AbstractDict)::String
 end
 
 # The remedial actions of a scenarios run: one row per outage with a
-# violation, from remedial_actions.csv, above the table of the outages. The
+# violation or with load an action can supply again, from remedial_actions.csv, above the table of the outages. The
 # trials of every action stand in run.log.
 function _webui_remedial_table_section(result::AbstractDict)::String
   metadata = get(result, "metadata", Dict{String,Any}())
@@ -3640,8 +3640,8 @@ function _webui_remedial_table_section(result::AbstractDict)::String
   esc = _webui_escape
   num(row, key) = _webui_compare_number(get(row, key, ""), table.decimal, table.thousands)
   text(row, key, digits) = (v = num(row, key); v === nothing || isnan(v) ? "-" : string(round(v; digits = digits)))
-  state(row, when) = get(row, "converged_$(when)", "") == "true" ? "<td>$(text(row, "loading_$(when)_pct", 1))</td><td>$(text(row, "min_vm_$(when)_pu", 4))</td><td>$(esc(get(row, "violations_$(when)", "")))</td>" :
-                     get(row, "converged_$(when)", "") == "false" ? "<td colspan=\"3\">not converged</td>" : "<td colspan=\"3\">-</td>"
+  state(row, when) = get(row, "converged_$(when)", "") == "true" ? "<td>$(text(row, "loading_$(when)_pct", 1))</td><td>$(text(row, "min_vm_$(when)_pu", 4))</td><td>$(esc(get(row, "violations_$(when)", "")))</td><td>$(text(row, "load_off_$(when)_mw", 1))</td>" :
+                     get(row, "converged_$(when)", "") == "false" ? "<td colspan=\"4\">not converged</td>" : "<td colspan=\"4\">-</td>"
   function size(row)
     load, moved, other = (something(num(row, k), 0.0) for k in ("load_mw", "redispatch_mw", "operations"))
     parts = String[]
@@ -3656,9 +3656,9 @@ function _webui_remedial_table_section(result::AbstractDict)::String
   run_id = _webui_urlencode(String(get(result, "run_id", "")))
   return string(
     "<section class=\"panel remedial-table\"><h2>Remedial actions</h2><p>", metadata["remedial_remedied"], " of ", metadata["remedial_violated"],
-    " outages with a violation have an action that clears it. ", length(rows) > length(shown) ? "Showing the first $(length(shown)). " : "",
+    " outages with a violation or load to supply again have an action that helps. ", length(rows) > length(shown) ? "Showing the first $(length(shown)). " : "",
     "Every trial is in <code>run.log</code>, the list in <a href=\"/powerflow/artifact/$(run_id)/$(_REMEDIAL_ACTIONS_FILE)\">$(_REMEDIAL_ACTIONS_FILE)</a>.</p>",
-    isempty(rows) ? "" : "<div class=\"table-scroll\"><table><thead><tr><th rowspan=\"2\">outage</th><th colspan=\"3\">without action</th><th rowspan=\"2\">action</th><th rowspan=\"2\">size</th><th colspan=\"3\">with action</th></tr><tr><th>loading [%]</th><th>Vmin [pu]</th><th>violations</th><th>loading [%]</th><th>Vmin [pu]</th><th>violations</th></tr></thead><tbody>$(body)</tbody></table></div>",
+    isempty(rows) ? "" : "<div class=\"table-scroll\"><table><thead><tr><th rowspan=\"2\">outage</th><th colspan=\"4\">without action</th><th rowspan=\"2\">action</th><th rowspan=\"2\">size</th><th colspan=\"4\">with action</th></tr><tr><th>loading [%]</th><th>Vmin [pu]</th><th>violations</th><th>load off [MW]</th><th>loading [%]</th><th>Vmin [pu]</th><th>violations</th><th>load off [MW]</th></tr></thead><tbody>$(body)</tbody></table></div>",
     "</section>",
   )
 end

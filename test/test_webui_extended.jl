@@ -603,7 +603,7 @@ power_flow:
       @test !occursin("Case-specific settings loaded from", case14_form)
       _webui_assert_checked(case14_form, "power_flow_autodamp", true)
       _webui_assert_checked(case14_form, "power_flow_qlimits_enabled", true)
-      _webui_assert_value(case14_form, "power_flow_tol", "1.0e-5")
+      _webui_assert_value(case14_form, "power_flow_tol", "0.0001")
       _webui_assert_value(case14_form, "power_flow_max_iter", "80")
       _webui_assert_selected(case14_form, "power_flow_start_angle_mode", "dc")
       _webui_assert_selected(case14_form, "power_flow_start_voltage_mode", "profile_blend")
@@ -3444,6 +3444,21 @@ function _webui_qsts_tests()
       snap_page = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(snap_id)"; output_root = root, runtime = rt).body)
       @test occursin("are not used", snap_page) && !occursin("Controllers from", snap_page)
 
+      # a coupler above its current limit: the result page opens its chart
+      ring_form = Dict{String,Any}("casefile" => "sp_case188_day.qsts.zip", "config_file" => config_path, "qsts_mode_choice" => "sequential", "qsts_mode" => "sequential")
+      ring_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/run", ring_form; output_root = root, runtime = rt)
+      ring_id = basename(only(h.second for h in ring_response.headers if h.first == "Location"))
+      wait(SparlectraApp._POWERFLOW_WEBUI_JOBS[ring_id]["task"])
+      ring = get_powerflow_result(ring_id)
+      ring_view = Sparlectra.scf_json_parse(read(joinpath(ring["output_dir"], "qsts_view.json"), String))
+      couplers = [el for el in ring_view["elements"] if el["kind"] == "coupler"]
+      @test length(couplers) == 4 && all(el -> "loading_pct" in el["quantities"], couplers)
+      over = only(el for el in couplers if el["name"] == "Falkwik_section_coupler_1")
+      @test last(ring["metadata"]["qsts_default_charts"]) == [over["id"], "loading_pct"]
+      @test ring["metadata"]["qsts_violation_steps"] == 11
+      ring_page = String(SparlectraApp.route_sparlectra_webui("GET", "/powerflow/result/$(ring_id)"; output_root = root, runtime = rt).body)
+      @test occursin("coupler: Falkwik_section_coupler_1 ($(over["id"]))", ring_page) && occursin("<title>Falkwik_section_coupler_1 ($(over["id"])) loading_pct</title>", ring_page)
+
       # a request with qsts_mode on a case without a series is refused by name
       plain_form = Dict{String,Any}("casefile" => "sp_case14.scf.json", "config_file" => config_path, "qsts_mode" => "sequential")
       plain_response = SparlectraApp.route_sparlectra_webui("POST", "/powerflow/run", plain_form; output_root = root, runtime = rt)
@@ -3618,8 +3633,8 @@ function _webui_short_circuit_status_tests()
         @test row(ibox, "state") == ["state", "", "ISOLATED (not part of the solved network)"]
         @test row(ibox, "U")[3] == "110.00 kV" && row(ibox, "P generation")[3] == "5.000 MW"
         @test !endswith(SparlectraApp._webui_diagram_boxes(net, run)["node:$(b1)"]["title"], "(isolated)")
-        # a coupler shows the flow the run computed: at Falkwik_380b hangs one
-        # line, so the coupler carries exactly what that line takes
+        # a coupler shows the flow the run computed: at Falkwik_380b hang one
+        # line and two couplers of the ring, which carry what that line takes
         case188 = joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case188.scf.json")
         solved = SparlectraApp.start_powerflow_run(Dict{String,Any}("casefile" => case188, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => joinpath(dir, "coupler"), "detailed_result_csv" => true))
         @test solved["status"] == "succeeded"
@@ -3630,11 +3645,18 @@ function _webui_short_circuit_status_tests()
         line = only(r for r in lines if r["branch_name"] == "Eichried_Falkwik_2")
         mw3(x) = Printf.format(Printf.Format("%.3f"), SparlectraApp._webui_csv_num(x))
         @test row(coupler, "state")[2] == "closed"
-        @test row(coupler, "P towards Falkwik_380b") == ["P towards Falkwik_380b", "", string(mw3(line["p_to_MW"]), " MW")]
-        @test row(coupler, "Q towards Falkwik_380b")[3] == string(mw3(line["q_to_MVar"]), " Mvar")
+        links = SparlectraApp._webui_read_result_csv(joinpath(solved["output_dir"], "link_flows.csv"))
+        for (quantity, c, unit, atline) in (("P", "p_MW", " MW", "p_to_MW"), ("Q", "q_MVar", " Mvar", "q_to_MVar"))
+          into = sum(SparlectraApp._webui_csv_num(r[c]) * (r["to_bus_name"] == "Falkwik_380b" ? 1.0 : r["from_bus_name"] == "Falkwik_380b" ? -1.0 : 0.0) for r in links)
+          @test into ≈ SparlectraApp._webui_csv_num(line[atline]) atol = 1.0e-6
+          @test row(coupler, "$(quantity) towards Falkwik_380b") == ["$(quantity) towards Falkwik_380b", "", string(mw3(links[1][c]), unit)]
+        end
         @test abs(SparlectraApp._webui_csv_num(line["p_to_MW"])) > 10.0
-        @test endswith(row(coupler, "I")[3], " kA")
-        @test row(coupler, "flow split") === nothing
+        # its current against its limit
+        @test row(coupler, "current limit")[2] == "0.14 kA"
+        amps = parse(Float64, only(match(r"^([\d.]+) kA$", row(coupler, "I")[3]).captures))
+        @test parse(Float64, only(match(r"^([\d.]+) %$", row(coupler, "loading")[3]).captures)) ≈ 100.0 * amps / 0.14 atol = 0.1
+        @test occursin("ring of couplers", row(coupler, "flow split")[3])
         # without a run no flow, after a state estimation the one of its file
         @test row(SparlectraApp._webui_diagram_boxes(net188, "")["switch:1"], "P towards Falkwik_380b") === nothing
         estimated = mkpath(joinpath(dir, "coupler_se"))

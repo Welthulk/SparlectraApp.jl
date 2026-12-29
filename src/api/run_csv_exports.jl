@@ -224,12 +224,12 @@ end
 const LINK_FLOWS_ARTIFACT = "link_flows.csv"
 
 # one row per bus link with a computed flow (calcLinkFlowsKCL!), an open link
-# with zero; nothing when the net has no link or the run computed no link
+# with zero, and the loading of one with a current limit; nothing when the net has no link or the run computed no link
 # flows (DC). The line diagram reads the file for the value box of a coupler.
 function _write_link_flows_artifact(output_path::AbstractString, net::Net; format = "technical")::Union{Nothing,String}
   names = bus_name_by_idx(net)
   bus(b) = get(names, b, string(b))
-  rows = [(link = l.cName, link_index = l.linkIdx, from_bus = l.fromBus, to_bus = l.toBus, from_bus_name = bus(l.fromBus), to_bus_name = bus(l.toBus), status = l.status, p_MW = l.pFlow_MW, q_MVar = something(l.qFlow_MVar, 0.0), i_kA = something(l.iFrom_kA, 0.0))
+  rows = [(link = l.cName, link_index = l.linkIdx, from_bus = l.fromBus, to_bus = l.toBus, from_bus_name = bus(l.fromBus), to_bus_name = bus(l.toBus), status = l.status, p_MW = l.pFlow_MW, q_MVar = something(l.qFlow_MVar, 0.0), i_kA = something(l.iFrom_kA, 0.0), i_max_kA = something(l.iMax_kA, NaN), loading_pct = linkLoading(l))
           for l in net.linkVec if l.pFlow_MW !== nothing]
   isempty(rows) && return nothing
   _write_namedtuple_csv(joinpath(output_path, LINK_FLOWS_ARTIFACT), rows, keys(first(rows)); format)

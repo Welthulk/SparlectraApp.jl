@@ -140,7 +140,7 @@ function _qsts_view_chart_svg(view::AbstractDict, element_id::AbstractString, qu
   raw isa AbstractVector || return nothing
   values = Float64[x === nothing ? NaN : Float64(x) for x in raw]
   labels = String[String(l) for l in view["labels"]]
-  return _qsts_chart_svg(element_id, quantity, labels, values, _qsts_view_band(view, quantity), _QSTS_CHART_WIDTH, _QSTS_CHART_HEIGHT)
+  return _qsts_chart_svg(element_id, quantity, labels, values, _qsts_view_band(view, quantity), _QSTS_CHART_WIDTH, _QSTS_CHART_HEIGHT; name = String(get(el, "name", "")))
 end
 
 # The summary of a run for run.log, the metadata and the overview: solved
@@ -177,7 +177,8 @@ end
 
 # the charts the result page opens with: the position of the first
 # controller and the voltage of its regulated bus (with the band); without
-# a controller the voltage of the first bus
+# a controller the voltage of the first bus; then the loading of the branch or
+# coupler furthest above the limit
 function _qsts_default_charts(view::AbstractDict)::Vector{Vector{String}}
   els = get(view, "elements", Any[])
   ctl = findfirst(el -> get(el, "kind", "") == "controller", els)
@@ -189,6 +190,11 @@ function _qsts_default_charts(view::AbstractDict)::Vector{Vector{String}}
   else
     bus = findfirst(el -> get(el, "kind", "") == "bus", els)
     bus === nothing || push!(charts, [String(els[bus]["id"]), "vm_pu"])
+  end
+  over = filter(el -> get(el, "main", "") == "loading_pct" && _qsts_element_violates(view, el), els)
+  if !isempty(over)
+    worst = argmax(el -> maximum(x -> x === nothing ? -Inf : Float64(x), el["values"]["loading_pct"]), over)
+    push!(charts, [String(worst["id"]), "loading_pct"])
   end
   return charts
 end

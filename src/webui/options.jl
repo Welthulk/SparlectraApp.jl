@@ -37,7 +37,7 @@ const _WEBUI_PERFORMANCE_TIMING_VALUES = WEBUI_PERFORMANCE_TIMING_VALUES
 # inference at every load
 const WEBUI_OPTION_SPECS = WebUIOptionSpec[
   WebUIOptionSpec("power_flow.mode", "power_flow_mode", String, :select, "manual", ("manual", "auto"), :expert, :case, true),
-  WebUIOptionSpec("power_flow.tol", "power_flow_tol", Float64, :number, "1e-8", (), :basic, :case, true),
+  WebUIOptionSpec("power_flow.tol", "power_flow_tol", Float64, :number, "1e-4", (), :basic, :case, true),
   # The UNIT of the tolerance value above. Not a configuration key of its
   # own: it decides which key the value becomes, power_flow.tol (pu) or
   # power_flow.tol_MW (megawatt, converted with the case base at run time).
