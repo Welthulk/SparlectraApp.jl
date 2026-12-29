@@ -88,7 +88,7 @@ function run_remedial_actions_tests()
     # the editor names the actions; saving and deleting a scenario keeps them
     # and the event classes of the file
     kept() = (s = scf_case_scenarios(Sparlectra.read_scf_json(path)); ([a.name for a in s.actions], s.events, [x.name for x in s.scenarios]))
-    @test occursin("tried on every outage with a violation: tap at Waldhof", get_page("/powerflow/scenarios?case=sp_case60.scf.json"))
+    @test occursin("tried on every outage with a violation or load to supply again: tap at Waldhof", get_page("/powerflow/scenarios?case=sp_case60.scf.json"))
     form = Dict{String,Any}("casefile" => "sp_case60.scf.json", "original_name" => "", "scenario_name" => "new", "scenario_weight" => "1.0", "op_op" => ["status"], "op_target" => ["branch"],
       "op_component" => [string(component_id(index, "Oberfeld_Bornried"))], "op_field" => [""], "op_value" => ["0"], "op_factor" => [""])
     post("/powerflow/scenarios/save", form)

@@ -160,7 +160,7 @@ state estimation from `se_link_flows.csv`.
 function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_positions::Vector{String} = String[], setpoints::Vector{String} = String[], parameters::Vector{String} = String[])::Dict{String,Dict{String,Any}}
   buses = Dict{Int,Dict{String,String}}()
   flows = Dict{Int,Dict{String,String}}()
-  link_flows = Dict{Int,NamedTuple{(:p, :q, :i, :metered),Tuple{Float64,Float64,Float64,Bool}}}()
+  link_flows = Dict{Int,NamedTuple{(:p, :q, :i, :loading, :metered),Tuple{Float64,Float64,Float64,Float64,Bool}}}()
   # an isolated bus is not part of the solved network; its box shows the
   # values of its CSV row and says first that the bus is isolated
   isolated = Set{Int}()
@@ -179,7 +179,7 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_position
     for (file, index, p, q) in (("link_flows.csv", "link_index", "p_MW", "q_MVar"), ("se_link_flows.csv", "link", "p_mw", "q_mvar"))
       for r in _webui_read_result_csv(joinpath(output_dir, file))
         l = tryparse(Int, get(r, index, ""))
-        l === nothing || (link_flows[l] = (p = _webui_csv_num(get(r, p, "")), q = _webui_csv_num(get(r, q, "")), i = _webui_csv_num(get(r, "i_kA", "")), metered = get(r, "source", "") in ("estimated", "measured_ls")))
+        l === nothing || (link_flows[l] = (p = _webui_csv_num(get(r, p, "")), q = _webui_csv_num(get(r, q, "")), i = _webui_csv_num(get(r, "i_kA", "")), loading = _webui_csv_num(get(r, "loading_pct", "")), metered = get(r, "source", "") in ("estimated", "measured_ls")))
       end
     end
   end
@@ -426,11 +426,13 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_position
     elseif it.kind === :switch
       ln = net.linkVec[it.index]
       rows = [["from bus", busname(ln.fromBus), ""], ["to bus", busname(ln.toBus), ""], ["state", ln.status == 1 ? "closed" : "open", ""]]
+      ln.iMax_kA === nothing || push!(rows, ["current limit", string(g(ln.iMax_kA), " kA"), ""])
       f = get(link_flows, ln.linkIdx, nothing)
       if f !== nothing
         to = busname(ln.toBus)
         push!(rows, ["P towards $(to)", "", mw(f.p)], ["Q towards $(to)", "", mvar(f.q)])
         isnan(f.i) || push!(rows, ["I", "", string(_webui_fmt(f.i, 4), " kA")])
+        isnan(f.loading) || push!(rows, ["loading", "", string(_webui_fmt(f.loading, 1), " %")])
         # a link flow measurement decides the split of a ring
         !f.metered && _webui_link_in_ring(net, it.index) && push!(rows, ["flow split", "", "ring of couplers, not fixed by the network"])
       end
@@ -856,7 +858,10 @@ function openBox(key, el) {
   mark(el, true);
 }
 document.getElementById('ld-svg').addEventListener('click', function (ev) {
-  const el = ev.target.closest('[data-kind]');
+  let el = ev.target.closest('[data-kind],[data-link]');
+  // the line of a coupler stands for its switch
+  const link = el && el.getAttribute('data-link');
+  if (link) { el = Array.from(document.querySelectorAll('#ld-svg [data-index="' + link + '"]')).find(function (e) { return e.getAttribute('data-kind') === 'switch'; }); }
   if (!el) { return; }
   // a switch the import did not keep has index 0: its mRID tells it apart
   const mrid = el.getAttribute('data-mrid');

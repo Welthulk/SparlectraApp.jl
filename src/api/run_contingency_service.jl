@@ -470,7 +470,7 @@ function _run_contingency_service(case_path::AbstractString, config_file::Abstra
     n_screened > 0 ? ", $(n_screened) screened" : "",
     weights_applied ? ", $(weighted_cases) weighted" : "",
     n_reference_taken > 0 ? ", $(n_reference_taken) solved on a reference another unit took over" : "",
-    remedial === nothing ? "" : ", remedial action found for $(n_remedied) of $(n_violated) with a violation",
+    remedial === nothing ? "" : ", remedial action found for $(n_remedied) of $(n_violated) with a violation or load to supply again",
     ".",
   )
   result = _api_result(
