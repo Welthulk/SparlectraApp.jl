@@ -79,23 +79,12 @@ function _run_short_circuit_scf(case_path::AbstractString, config::SparlectraCon
     end
   end
 
-  c_factor = config.shortcircuit.c_factor
-  c_from_file = false
-  if !("short_circuit.c_factor" in config.user_set_keys) && haskey(study, "c_factor")
-    c_factor = Float64(study["c_factor"])
-    c_from_file = true
-  end
+  c_factor, c_from_file = _sc_study_c_factor(config, study)
 
   # the engine reports every substituted default as a warning; they belong
   # to the result and go to run.log, not to the console
-  sc_logger = _ScWarningCollector(String[], Logging.current_logger())
-  sc_max, sc_min = try
-    Logging.with_logger(sc_logger) do
-      (
-        runShortCircuit!(net; buses = buses, case = :max, c_factor = c_factor, sweep_method = config.shortcircuit.sweep_method, takahashi_min_buses = config.shortcircuit.takahashi_min_buses, converter_current_factor = config.shortcircuit.converter_current_factor),
-        runShortCircuit!(net; buses = buses, case = :min, c_factor = c_factor, sweep_method = config.shortcircuit.sweep_method, takahashi_min_buses = config.shortcircuit.takahashi_min_buses, converter_current_factor = config.shortcircuit.converter_current_factor),
-      )
-    end
+  sc_max, sc_min, sc_logger = try
+    _sc_max_min(net, config, c_factor; buses)
   catch err
     return _api_failure("short_circuit_error", sprint(showerror, err); run_id = run_id, casefile = case_path, config_file = config_file, output_dir = String(output_dir), logfile = logfile, result_file = result_file, metadata = base_metadata)
   end
@@ -225,6 +214,23 @@ function Logging.handle_message(logger::_ScWarningCollector, level, message, _mo
   return Logging.handle_message(logger.parent, level, message, _module, group, id, file, line; kwargs...)
 end
 
+# the maximum and the minimum case on `source` (a net or a CGMES import result)
+# with the settings of `config`, and the collector of their warnings
+function _sc_max_min(source, config::SparlectraConfig, c_factor::Real; buses = :all, sweep_method::Symbol = config.shortcircuit.sweep_method, contributions::Bool = false)
+  settings = config.shortcircuit
+  logger = _ScWarningCollector(String[], Logging.current_logger())
+  evaluate(case) = runShortCircuit!(source; buses, case, c_factor, sweep_method, takahashi_min_buses = settings.takahashi_min_buses, converter_current_factor = settings.converter_current_factor, contributions)
+  sc_max, sc_min = Logging.with_logger(() -> (evaluate(:max), evaluate(:min)), logger)
+  return sc_max, sc_min, logger
+end
+
+# the voltage factor of a run and whether it is that of the study block of the
+# case file: a factor set in the configuration wins
+function _sc_study_c_factor(config::SparlectraConfig, study::AbstractDict)::Tuple{Float64,Bool}
+  from_file = !("short_circuit.c_factor" in config.user_set_keys) && haskey(study, "c_factor")
+  return from_file ? (Float64(study["c_factor"]), true) : (Float64(config.shortcircuit.c_factor), false)
+end
+
 # the collected warnings as a block of run.log, each once (the maximum and
 # the minimum case report the same substitution)
 function _sc_write_substituted_defaults(io::IO, logger::_ScWarningCollector)
@@ -279,14 +285,8 @@ function _run_short_circuit_powsybl(case_path::AbstractString, config::Sparlectr
   # the engine reports every substituted default as a warning; here they
   # are part of the result (flags in the tables, reasons in the CSV, the
   # count in the message), so they go to run.log and not to the console
-  sc_logger = _ScWarningCollector(String[], Logging.current_logger())
-  sc_max, sc_min = try
-    Logging.with_logger(sc_logger) do
-      (
-        runShortCircuit!(net; case = :max, c_factor = c_factor, sweep_method = config.shortcircuit.sweep_method, takahashi_min_buses = config.shortcircuit.takahashi_min_buses, converter_current_factor = config.shortcircuit.converter_current_factor),
-        runShortCircuit!(net; case = :min, c_factor = c_factor, sweep_method = config.shortcircuit.sweep_method, takahashi_min_buses = config.shortcircuit.takahashi_min_buses, converter_current_factor = config.shortcircuit.converter_current_factor),
-      )
-    end
+  sc_max, sc_min, sc_logger = try
+    _sc_max_min(net, config, c_factor)
   catch err
     err isa PowerFlowAborted && rethrow()
     return failure("short_circuit_error", sprint(showerror, err))
@@ -453,13 +453,7 @@ function _run_short_circuit_service(case_path::AbstractString, config_file::Abst
 
   c_factor = config.shortcircuit.c_factor
   # the substituted defaults go to run.log, as on the other two paths
-  sc_logger = _ScWarningCollector(String[], Logging.current_logger())
-  sc_max, sc_min = Logging.with_logger(sc_logger) do
-    (
-      runShortCircuit!(cgmes_result; case = :max, c_factor = c_factor, sweep_method = config.shortcircuit.sweep_method, takahashi_min_buses = config.shortcircuit.takahashi_min_buses, converter_current_factor = config.shortcircuit.converter_current_factor),
-      runShortCircuit!(cgmes_result; case = :min, c_factor = c_factor, sweep_method = config.shortcircuit.sweep_method, takahashi_min_buses = config.shortcircuit.takahashi_min_buses, converter_current_factor = config.shortcircuit.converter_current_factor),
-    )
-  end
+  sc_max, sc_min, sc_logger = _sc_max_min(cgmes_result, config, c_factor)
 
   # A delivery without any usable source produces only :no_source/:isolated
   # rows: that is missing data, not a zero-current network.

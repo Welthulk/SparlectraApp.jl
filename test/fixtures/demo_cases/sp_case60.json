@@ -306,27 +306,27 @@
     "explicit": {
       "bridge_out_zone_b_island": {
         "converged": true,
-        "max_branch_loading_pct": 64.876383
+        "max_branch_loading_pct": 64.876278
       },
       "high_wind_dg": {
         "converged": true,
-        "max_branch_loading_pct": 40.537645
+        "max_branch_loading_pct": 40.537201
       },
       "same_name_double_circuit_leg_out": {
         "converged": true,
-        "max_branch_loading_pct": 48.671494
+        "max_branch_loading_pct": 48.671487
       }
     },
     "mode": "explicit"
   },
   "short_circuit": {
     "Altau_220": {
-      "ik_kA": 22.189581,
-      "sk_MVA": 8455.36583
+      "ik_kA": 22.099757,
+      "sk_MVA": 8421.13827
     },
     "Neuberg_110": {
-      "ik_kA": 1.719881,
-      "sk_MVA": 327.681421
+      "ik_kA": 1.673775,
+      "sk_MVA": 318.896996
     }
   },
   "state_estimation": {

@@ -831,19 +831,19 @@
       },
       "block_trip_Falkwik": {
         "converged": true,
-        "max_branch_loading_pct": 40.09321
+        "max_branch_loading_pct": 40.093177
       },
       "cable_Alttal_Falkau_out": {
         "converged": true,
-        "max_branch_loading_pct": 63.92636
+        "max_branch_loading_pct": 63.926341
       },
       "coupler_Birkloh_out": {
         "converged": true,
-        "max_branch_loading_pct": 63.94359
+        "max_branch_loading_pct": 63.943562
       },
       "double_system_Eichried_Falkwik_out": {
         "converged": true,
-        "max_branch_loading_pct": 107.014272
+        "max_branch_loading_pct": 107.014247
       },
       "line_Eichwik_Bornau_out": {
         "converged": true,
@@ -851,19 +851,19 @@
       },
       "unit_Osthof_out": {
         "converged": true,
-        "max_branch_loading_pct": 64.609168
+        "max_branch_loading_pct": 64.608932
       }
     },
     "mode": "explicit"
   },
   "short_circuit": {
     "Lindmoor_380": {
-      "ik_kA": 39.320365,
-      "sk_MVA": 25879.8503
+      "ik_kA": 39.308982,
+      "sk_MVA": 25872.3583
     },
     "Waldheim_110": {
-      "ik_kA": 2.263675,
-      "sk_MVA": 431.288074
+      "ik_kA": 2.045796,
+      "sk_MVA": 389.776428
     }
   },
   "state_estimation": {

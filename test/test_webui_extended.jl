@@ -3400,7 +3400,7 @@ function _webui_short_circuit_status_tests()
         breaker = only(b.mrid for b in CGMESImporter.objectsOf(store, :Breaker) if b.attrs[:name] == "CB_Ostheim_Neuwiese_1_1")
         line = first(read_scf_json(scf).data.line).id
         voltages(outdir) = read(joinpath(outdir, "bus_voltages_complex.csv"), String)
-        for (case, field, switch) in ((scf, "model_switch_positions", "$(line).to"), (cgmes, "cgmes_switch_positions", breaker))
+        for (case, field, switch, neighbour) in ((scf, "model_switch_positions", "$(line).to", "Blanksee_110"), (cgmes, "cgmes_switch_positions", breaker, "Neuwiese_110"))
           request(root) = Dict{String,Any}("casefile" => case, "config_file" => Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, "output_root" => root, "detailed_result_csv" => true)
           root = joinpath(dir, "kept_" * field)
           results = Any[]
@@ -3442,7 +3442,34 @@ function _webui_short_circuit_status_tests()
             @test voltages(fresh["output_dir"]) == voltages(results[k]["output_dir"])
           end
           @test voltages(results[1]["output_dir"]) != voltages(results[2]["output_dir"])
+          # Short circuit in the box of a bus: the values the short-circuit
+          # run of the whole case has there, with the switch as in the run
+          bus = "Ostheim_110"
+          @test any(b -> get(b, "bus", "") == bus, values(SparlectraApp._webui_diagram_boxes(net, "")))
+          fault(route) = (r = SparlectraApp.route_sparlectra_webui("GET", route; output_root = root); (r.status, Sparlectra.scf_json_parse(String(copy(r.body)))))
+          from_neighbour = Int[]
+          answers = map(enumerate(("open", "closed"))) do (k, position)
+            folder = joinpath(dir, "sc_$(position)_" * field)
+            SparlectraApp._run_short_circuit_service(case, Sparlectra.DEFAULT_SPARLECTRA_CONFIG_PATH, folder, "sc"; config_overrides = Dict{String,Any}(SparlectraApp._webui_switch_key(case) => ["$(switch)=$(position)"]))
+            cell(kind, column) = (row = only(r for r in SparlectraApp._webui_read_result_csv(joinpath(folder, "short_circuit_$(kind).csv")) if r["bus"] == bus); SparlectraApp._webui_csv_num(row[column]))
+            status, answer = fault("/powerflow/result/$(results[k]["run_id"])/short-circuit?bus=$(bus)")
+            @test status == 200
+            @test answer["rows"] == [[label, (string(SparlectraApp._webui_fmt(cell(kind, column), digits), unit) for kind in ("max", "min"))...] for (label, column, digits, unit) in (("Ik''", "ik_kA", 3, " kA"), ("ip", "ip_kA", 3, " kA"), ("Sk''", "sk_MVA", 1, " MVA"))]
+            push!(from_neighbour, count(row -> occursin(" from " * neighbour, row[1]), answer["fed_by"]))
+            answer["rows"]
+          end
+          # the switched line feeds the fault only when it is closed
+          @test from_neighbour[2] == from_neighbour[1] + 1
+          @test answers[1] != answers[2]
+          @test fault("/powerflow/line-diagram/short-circuit?casefile=$(SparlectraApp._webui_urlencode(case))&bus=$(bus)")[2]["rows"] == answers[2]
+          status, answer = fault("/powerflow/result/$(results[1]["run_id"])/short-circuit?bus=nowhere")
+          @test status == 422 && occursin("unknown bus nowhere", answer["message"])
         end
+        # a case without source data says so
+        bare = joinpath(cases, "bare.scf.json")
+        write(bare, replace(read(scf, String), "\"sc_source\"" => "\"sc_source_off\""))
+        r = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram/short-circuit?casefile=$(SparlectraApp._webui_urlencode(bare))&bus=Ostheim_110"; output_root = dir)
+        @test r.status == 422 && occursin("no short-circuit data", String(copy(r.body)))
       end
     finally
       SparlectraApp._SWITCH_MEMORY_ON[] = memory_on

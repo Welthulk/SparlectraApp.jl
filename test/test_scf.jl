@@ -348,13 +348,17 @@ function run_scf_tests()
     @test SparlectraApp._webui_case_has_short_circuit_data(fsc)
     @test !SparlectraApp._webui_case_has_short_circuit_data(f0)
 
-    # a shipped case whose machines carry no source data: the feeder has
+    # a case whose machine carries no source data: the feeder has
     # data, the machine counts on the default, so the run is a warning
     # that counts; the substituted defaults stand in run.log and none of
     # them reaches the console (an empty list fails on any warning)
+    mixed_case = joinpath(d, "mixed.scf.json")
+    mixed_doc = Sparlectra.scf_json_parse(read(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json"), String))
+    filter!(row -> row["kind"] != "synchronous_machine", mixed_doc["sparlectra"]["components"]["sc_source"])
+    write(mixed_case, Sparlectra.scf_json_string(mixed_doc))
     res_mixed = run_with_expected_warnings(String[]) do
       redirect_stdout(devnull) do
-        SparlectraApp._run_short_circuit_service(abspath(joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case5.scf.json")), cfg, joinpath(d, "run_sc_mixed"), "scf_sc_mixed")
+        SparlectraApp._run_short_circuit_service(mixed_case, cfg, joinpath(d, "run_sc_mixed"), "scf_sc_mixed")
       end
     end
     dmixed = SparlectraApp.to_dict(res_mixed)

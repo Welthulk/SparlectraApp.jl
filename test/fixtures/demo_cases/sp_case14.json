@@ -23,7 +23,7 @@
     "powerflow_solves": 2
   },
   "n1": {
-    "converged": 14,
+    "converged": 17,
     "overloads": 0,
     "total": 17
   },
@@ -94,26 +94,27 @@
     "explicit": {
       "double_circuit_Ostheim_Neuwiese_out": {
         "converged": true,
-        "max_branch_loading_pct": 66.387484
+        "max_branch_loading_pct": 66.387334
       },
       "evening_peak": {
         "converged": true,
-        "max_branch_loading_pct": 73.396276
+        "max_branch_loading_pct": 73.396243
       },
       "trafo_Moorau_out_feeder_island": {
-        "converged": false
+        "converged": true,
+        "max_branch_loading_pct": 37.477586
       }
     },
     "mode": "explicit"
   },
   "short_circuit": {
     "Moorau_20": {
-      "ik_kA": 6.249621,
-      "sk_MVA": 216.493237
+      "ik_kA": 6.131151,
+      "sk_MVA": 212.389305
     },
     "Ostheim_110": {
-      "ik_kA": 16.678223,
-      "sk_MVA": 3177.6282
+      "ik_kA": 16.609707,
+      "sk_MVA": 3164.57426
     }
   },
   "state_estimation": {
