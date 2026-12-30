@@ -3338,8 +3338,20 @@ function _webui_short_circuit_status_tests()
         amps = parse(Float64, only(match(r"^([\d.]+) kA$", row(coupler, "I")[3]).captures))
         @test parse(Float64, only(match(r"^([\d.]+) %$", row(coupler, "loading")[3]).captures)) ≈ 100.0 * amps / 0.14 atol = 0.1
         @test occursin("ring of couplers", row(coupler, "flow split")[3])
+        # a line with distributed parameters: the totals of the case file, the
+        # wave values and the highest voltage, which is inside the line
+        far = only(k for (k, br) in enumerate(net188.branchVec) if br.comp.cName == "Lindmoor_Falkkamp")
+        boxes188 = SparlectraApp._webui_diagram_boxes(net188, solved["output_dir"])
+        long = boxes188["branch:$(far)"]
+        @test row(long, "model")[2] == "distributed parameters" && row(long, "x")[2] == "0.108033 pu"
+        @test row(long, "electrical length")[2] == "36.6 deg" && row(long, "natural load")[2] == "588 MW"
+        peak = match(r"^([\d.]+) pu at (\d+) % from Lindmoor_380$", row(long, "highest U along the line")[3])
+        @test parse(Float64, peak.captures[1]) > 1.05 && 30 < parse(Int, peak.captures[2]) < 60
+        @test row(boxes188["branch:1"], "model") === nothing
         # without a run no flow, after a state estimation the one of its file
-        @test row(SparlectraApp._webui_diagram_boxes(net188, "")["switch:1"], "P towards Falkwik_380b") === nothing
+        unsolved = SparlectraApp._webui_diagram_boxes(net188, "")
+        @test row(unsolved["branch:$(far)"], "highest U along the line") === nothing
+        @test row(unsolved["switch:1"], "P towards Falkwik_380b") === nothing
         estimated = mkpath(joinpath(dir, "coupler_se"))
         write(joinpath(estimated, "se_link_flows.csv"), "link;name;from_bus;to_bus;p_mw;q_mvar;source;p_residual_mw;q_residual_mvar\n1;C;A;B;12,5;-3,25;state;;\n")
         se_box = SparlectraApp._webui_diagram_boxes(net188, estimated)["switch:1"]

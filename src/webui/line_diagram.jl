@@ -340,10 +340,23 @@ function _webui_diagram_boxes(net::Net, output_dir::AbstractString; tap_position
     rows = Vector{Vector{String}}()
     push!(rows, [p * "from bus", busname(br.fromBus), ""])
     push!(rows, [p * "to bus", busname(br.toBus), ""])
-    push!(rows, [p * "r", string(g(br.r_pu), " pu"), ""])
-    push!(rows, [p * "x", string(g(br.x_pu), " pu"), ""])
-    push!(rows, [p * "g", string(g(br.g_pu), " pu"), ""])
-    push!(rows, [p * "b", string(g(br.b_pu), " pu"), ""])
+    # a line with distributed parameters shows the totals of the case file
+    long = haskey(net.distributed_lines, k) ? long_line_data(net, k) : nothing
+    total = long === nothing ? (r = br.r_pu, x = br.x_pu, g = br.g_pu, b = br.b_pu) : branch_parameters(net, k)
+    push!(rows, [p * "r", string(g(total.r), " pu"), ""])
+    push!(rows, [p * "x", string(g(total.x), " pu"), ""])
+    push!(rows, [p * "g", string(g(total.g), " pu"), ""])
+    push!(rows, [p * "b", string(g(total.b), " pu"), ""])
+    if long !== nothing
+      push!(rows, [p * "model", "distributed parameters", ""])
+      push!(rows, [p * "electrical length", string(_webui_fmt(long.electrical_length_deg, 1), " deg"), ""])
+      push!(rows, [p * "natural load", string(_webui_fmt(long.natural_load_MW, 0), " MW"), ""])
+      # the highest voltage is inside a weakly loaded line, where no bus shows it
+      ends = [get(buses, Int(b), nothing) for b in (br.fromBus, br.toBus)]
+      volts = [e === nothing ? NaN + 0.0im : num(e, "vm_pu") * cis(deg2rad(num(e, "va_deg"))) for e in ends]
+      along = any(isnan, volts) ? nothing : long_line_voltage(net, k; v_from = volts[1], v_to = volts[2])
+      along === nothing || push!(rows, [p * "highest U along the line", "", string(_webui_fmt(along.vm_max_pu, 4), " pu at ", round(Int, 100.0 * along.at), " % from ", busname(br.fromBus))])
+    end
     (br.sn_MVA === nothing || !isfinite(br.sn_MVA) || br.sn_MVA <= 0.0) || push!(rows, [p * "rating", string(_webui_fmt(br.sn_MVA, 1), " MVA"), ""])
     if br.ratio != 0.0 || br.comp.cTyp === Sparlectra.Trafo
       t = calcBranchRatio(br)
