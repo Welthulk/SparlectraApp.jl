@@ -3470,6 +3470,13 @@ function _webui_short_circuit_status_tests()
         write(bare, replace(read(scf, String), "\"sc_source\"" => "\"sc_source_off\""))
         r = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram/short-circuit?casefile=$(SparlectraApp._webui_urlencode(bare))&bus=Ostheim_110"; output_root = dir)
         @test r.status == 422 && occursin("no short-circuit data", String(copy(r.body)))
+        # a bus in a ring of four busbar sections: the currents through the
+        # couplers, two of them into the faulted section
+        ring = joinpath(pkgdir(Sparlectra), "data", "scf", "sp_case188.scf.json")
+        r = SparlectraApp.route_sparlectra_webui("GET", "/powerflow/line-diagram/short-circuit?casefile=$(SparlectraApp._webui_urlencode(ring))&bus=Falkwik_380"; output_root = dir)
+        answer = Sparlectra.scf_json_parse(String(copy(r.body)))
+        @test length(answer["through"]) == 4 && count(row -> endswith(row[1], " to Falkwik_380 (ring)"), answer["through"]) == 2
+        @test occursin("Ring of couplers", answer["through_note"])
       end
     finally
       SparlectraApp._SWITCH_MEMORY_ON[] = memory_on

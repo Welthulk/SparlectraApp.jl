@@ -866,6 +866,8 @@ function faultForm(bus) {
       if (f.message) { line(f.message); }
       if (f.rows) { table('', f.rows); }
       if (f.fed_by && f.fed_by.length) { table("Ik'' fed by", f.fed_by); }
+      if (f.through && f.through.length) { table('Through the couplers', f.through); }
+      if (f.through_note) { line(f.through_note); }
       if (CHANGES.size) { line('Without the changes that are not computed yet.'); }
       if (f.notes && f.notes.length) {
         const more = document.createElement('details');
@@ -1087,6 +1089,16 @@ function _webui_fault_feeds(worst::AbstractVector, least::AbstractVector, bus::A
   end
 end
 
+# the currents through the closed couplers at the bus, the largest first, each
+# with its busbars in the direction of the current of the maximum case; a
+# coupler in a ring is marked, one without current left out
+function _webui_fault_couplers(worst::AbstractVector, least::AbstractVector)::Vector{Vector{String}}
+  low = Dict(f.link_idx => f for f in least)
+  text(f) = f === nothing ? "-" : string(_webui_fmt(f.ik_kA, 3), " kA")
+  shown = filter(f -> max(f.ik_kA, get(low, f.link_idx, f).ik_kA) >= 0.0005, worst)
+  return [[string(f.name, ", ", f.from_bus, " to ", f.to_bus, f.ring ? " (ring)" : ""), text(f), text(get(low, f.link_idx, nothing))] for f in shown]
+end
+
 # the case imported last for a fault, with what it was imported for: the next
 # bus of the same diagram does not read the files again
 const _WEBUI_FAULT_CASE = Ref{Any}(nothing)
@@ -1117,7 +1129,8 @@ The answer is JSON: `rows` with Ik'', ip and Sk'' (`[quantity, max, min]`),
 `notes` with the substituted or missing source data and a `message` when the
 maximum is a lower bound; or a `message` alone when nothing can be computed.
 `fed_by` has the lines, transformers and sources at the bus with their currents
-(`[element, max, min]`).
+(`[element, max, min]`), `through` the currents through the closed couplers at
+the bus, with a `through_note` when a ring of couplers leaves the split open.
 """
 function handle_line_diagram_short_circuit(query::AbstractDict; run_id::AbstractString = "", case_directory = nothing, config_file::AbstractString = "")::SparlectraWebUIResponse
   refuse(status, message) = _webui_json_response(Dict("message" => message); status)
@@ -1127,7 +1140,7 @@ function handle_line_diagram_short_circuit(query::AbstractDict; run_id::Abstract
   isempty(shown.missing_message) || return refuse(404, shown.missing_message)
   # asked first: it reads the file only once and saves the import
   _webui_case_has_short_circuit_data(shown.case_path) || return refuse(422, "The case has no short-circuit data of its sources.")
-  row_max, row_min, fed_by = try
+  row_max, row_min, fed_by, through, in_ring = try
     imported = _webui_fault_case(shown.case_path, config_file; shown.values...)
     source = get(imported.provenance, "cgmes_result", imported.net)
     state = _sc_source_data_state(source isa Net ? source.sc_sources : source.shortcircuit)
@@ -1135,7 +1148,7 @@ function handle_line_diagram_short_circuit(query::AbstractDict; run_id::Abstract
     c_factor, _ = _sc_study_c_factor(imported.config, imported.studies.short_circuit)
     # one bus: a single solve, not the pass over the whole matrix
     sc_max, sc_min, _ = _sc_max_min(source, imported.config, c_factor; buses = [bus], sweep_method = :solves, contributions = true)
-    only(sc_max.rows), only(sc_min.rows), _webui_fault_feeds(sc_max.contributions, sc_min.contributions, bus)
+    only(sc_max.rows), only(sc_min.rows), _webui_fault_feeds(sc_max.contributions, sc_min.contributions, bus), _webui_fault_couplers(sc_max.coupler_currents, sc_min.coupler_currents), any(f -> f.ring, sc_max.coupler_currents)
   catch err
     # a run being aborted stops this evaluation as well
     err isa PowerFlowAborted && return refuse(409, "Stopped, because a run was aborted. Please try again.")
@@ -1144,7 +1157,8 @@ function handle_line_diagram_short_circuit(query::AbstractDict; run_id::Abstract
   end
   row_max.status === :isolated && return refuse(200, "The bus is isolated.")
   row_max.status === :no_source && return refuse(200, "No short-circuit source feeds this bus.")
-  answer = Dict{String,Any}("rows" => _webui_fault_rows(row_max, row_min), "fed_by" => fed_by, "notes" => union(row_max.reasons, row_min.reasons))
+  answer = Dict{String,Any}("rows" => _webui_fault_rows(row_max, row_min), "fed_by" => fed_by, "through" => through, "notes" => union(row_max.reasons, row_min.reasons))
+  (in_ring && !isempty(through)) && (answer["through_note"] = "Ring of couplers: the network does not fix how the current splits.")
   row_max.lower_bound && (answer["message"] = "The maximum is a lower bound: a source without data is left out.")
   return _webui_json_response(answer)
 end
