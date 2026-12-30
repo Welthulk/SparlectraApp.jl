@@ -2351,11 +2351,11 @@ function test_state_estimation_tap_fallback()::Bool
       set = joinpath(d, "gen188.csv")
       SparlectraApp._se_generate_measurement_set(shipped, set, SparlectraApp.MeasurementGeneratorOptions(; noise = true, gross_k = 0.0, tap_steps = 0.0,
         include_i = false, sigma_u_pct = 0.5, sigma_i_pct = 1.0, sigma_p_pct = 1.0, sigma_q_pct = 1.0,
-        sigma_ia_deg = 0.0, seed = 42))
+        sigma_ia_deg = 0.0, seed = 11))
       # the staged start itself: flat start, cap 4, the mass release of the
-      # 13 ratio changers converges WITHOUT the fallback. Since 0.60.0 the
+      # 15 ratio changers converges WITHOUT the fallback. Since 0.60.0 the
       # degree rows of the SCF tap changers (1.25 deg, -24..24, alpha 0) are
-      # declared changers and join the release (13 transformers, 26 states),
+      # declared changers and join the release (15 transformers, 30 states),
       # pinned on the shipped case; the ratio-only release the shipped case
       # had until 0.60.0 runs on a copy without the degree rows (measured: no
       # fallback at cap 4). With the degree rows the staged estimate was
@@ -2363,9 +2363,10 @@ function test_state_estimation_tap_fallback()::Bool
       # rounded although only relative to frozen ones and the steps were
       # rounded at once (J 1043.0 at dof 1052
       # against 1001.6 at dof 1057 with the model positions). Now five
-      # regulators stay states, the rise above the 95 % quantile of chi2(13)
-      # warns, the steps fixed one at a time give J 996.3, and the estimate
-      # is kept
+      # regulators stay states, the rise above the 95 % quantile of chi2(15)
+      # warns, the steps fixed one at a time give J 975.0, and the estimate
+      # is kept. The noise of seed 11 reaches that rise, most seeds do not
+      # (seed 42 did until the case got its far substation)
       ratio_only = joinpath(d, "sp_case188.scf.json")
       write(ratio_only, replace(read(shipped, String), r",\s*\{\s*\"alpha_deg\": 0\.0,\s*\"index\": 2,[^}]*\}" => ""))
       for (case, tag, rise) in ((ratio_only, "st", false), (shipped, "stdeg", true))
